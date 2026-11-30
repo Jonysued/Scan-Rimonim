@@ -4,11 +4,11 @@ import jwt, requests
 
 APP_ID = "6820333119"
 GROUP_NAME = "Scan Rimonim - Joaquín"
-BUILD = os.environ.get("BUILD", "101")
+BUILD = os.environ.get("BUILD", "104")
 TESTERS = [("Inés", "Rimonim", "ines@rimonim.com.ar"), ("Joaquín", "Rimonim", "joaquin@rimonim.com.ar"), ("Wainer", "Rimonim", "wainer@rimonim.com.ar")]
-WHATS_NEW = ("Calibre medido con LiDAR + silueta (sin tarjeta). Captura a 25–40 cm con autofoco: "
-             "la app dispara sola con la foto más nítida cuando el teléfono está quieto. Color medido sobre la cáscara. "
-             "Probar: comparar 5–10 granadas con calibre manual.")
+WHATS_NEW = ("Nuevo diseño: resumen de la semana, lotes con semáforo y muestreo en 2 toques. "
+             "Se sacó la barra de arriba 'Tomar un muestreo' (solo aparece sin señal). "
+             "Calibre corregido aunque la fruta se vea de costado.")
 
 raw = os.environ["ASC_KEY_P8"].replace("\r", "")
 body = re.sub(r"[^A-Za-z0-9+/=]", "", re.sub(r"-----(BEGIN|END)[A-Z ]*-----", "", raw))
