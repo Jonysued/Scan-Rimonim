@@ -16,9 +16,9 @@ function BrandMark() {
   return <svg viewBox="0 0 32 32" className="w-8 h-8 text-[#7A1426]" aria-hidden="true"><path fill="currentColor" d="M11 8 8 3l6 3 2-5 2 5 6-3-3 5c5 2 8 6 8 11 0 7-5 12-13 12S3 26 3 19c0-5 3-9 8-11Z"/><path d="M9 14c-2 3-2 7 0 10" stroke="white" strokeWidth="2" fill="none" strokeLinecap="round"/></svg>;
 }
 
-// Muestrear abre la captura sin conexión del teléfono cuando está disponible.
+// Sin señal, Muestrear abre la captura sin conexión del teléfono; con señal usa el flujo nuevo.
 const openOffline = (to) => (event) => {
-  if (to === "/nueva-sesion" && window.scanOfflineAvailable && window.ReactNativeWebView) {
+  if (to === "/nueva-sesion" && navigator.onLine === false && window.scanOfflineAvailable && window.ReactNativeWebView) {
     event.preventDefault();
     window.ReactNativeWebView.postMessage(JSON.stringify({ type: "offline-open" }));
   }
