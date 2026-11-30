@@ -1,210 +1,245 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Camera, Check, ImagePlus, Loader2, RotateCcw, X } from "lucide-react";
 import { appClient } from "@/api/appClient";
-import { useNavigate } from "react-router-dom";
 import AppShell from "@/components/layout/AppShell";
-import SelectorContexto from "@/components/sesion/SelectorContexto";
 import GuidedCamera from "@/components/sesion/GuidedCamera";
-import { Link } from "react-router-dom";
-import FotoCaptura from "@/components/sesion/FotoCaptura";
-import { Camera, Loader2 } from "lucide-react";
+import { Card, FincaPicker, Loading } from "@/components/r";
 import normalizeImage from "@/lib/normalizeImage";
 import { useAuth } from "@/lib/AuthContext";
+import { useFarmData } from "@/hooks/useFarmData";
 import { savePhoto, samplingSummary } from "@/lib/capture/savePhoto";
+import { fmt, suggestions } from "@/lib/farm";
+import { reasonText } from "@/lib/capture/lidarDiameter";
+
+const native = () => Boolean(window.ReactNativeWebView);
+const openNativeCamera = () => window.ReactNativeWebView?.postMessage(JSON.stringify({ type: "depth-capture" }));
 
 export default function NuevaSesion() {
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   const { user } = useAuth();
-  const [fincas, setFincas] = useState([]);
-  const [bloques, setBloques] = useState([]);
-  const [variedades, setVariedades] = useState([]);
-  const [fincaId, setFincaId] = useState("");
-  const [bloqueId, setBloqueId] = useState("");
-  const [muestreador, setMuestreador] = useState("");
+  const farm = useFarmData();
+  const [bloqueId, setBloqueId] = useState(params.get("bloque") || "");
+  const [target, setTarget] = useState(40);
+  const [started, setStarted] = useState(false);
   const [sessionId, setSessionId] = useState(null);
   const [fotos, setFotos] = useState([]);
+  const [error, setError] = useState("");
   const [finalizing, setFinalizing] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [error, setError] = useState("");
+  const [auto, setAuto] = useState(true);
   const sessionPromise = useRef(null);
-  const processing = useRef(false);
-  const fileInputRef = useRef(null);
+  const queue = useRef(Promise.resolve());
+  const fileInput = useRef(null);
   const previews = useRef([]);
-  useEffect(()=>()=>previews.current.forEach(URL.revokeObjectURL),[]);
+  const state = useRef({});
+  useEffect(() => () => previews.current.forEach(URL.revokeObjectURL), []);
 
-  useEffect(() => {
-    setMuestreador(user?.full_name || user?.email || "");
-  }, [user]);
+  const sug = useMemo(() => suggestions(farm.stats, 3), [farm.stats]);
+  useEffect(() => { if (!bloqueId && sug[0]) setBloqueId(sug[0].id); }, [sug, bloqueId]);
+  const bloque = farm.bloques.find((b) => b.id === bloqueId);
+  const variedadName = farm.variedades.find((v) => v.id === bloque?.variedad_id)?.name;
 
-  useEffect(() => {
-    (async () => {
-      const [f, b, v] = await Promise.all([
-        appClient.entities.Finca.list(),
-        appClient.entities.Bloque.list(),
-        appClient.entities.Variedad.list(),
-      ]);
-      setFincas(f);
-      setBloques(b);
-      setVariedades(v);
-    })().catch(e => setError(e.message));
-  }, []);
-
-  const bloque = bloques.find((b) => b.id === bloqueId);
-  const variedadName = variedades.find((v) => v.id === bloque?.variedad_id)?.name;
-
-  const ensureSession = async () => {
-    if (sessionId) return sessionId;
-    if (!bloqueId) throw new Error("Elegí un lote antes de tomar fotos.");
-    if (sessionPromise.current) return sessionPromise.current;
-    sessionPromise.current = appClient.entities.SesionMuestreo.create({
-      bloque_id: bloqueId,
-      muestreador_name: muestreador,
-      started_at: new Date().toISOString(),
-      status: "borrador",
-      photo_count: 0,
-      fruit_count: 0,
-    }).then(s => { setSessionId(s.id); return s.id; }).catch(e => { sessionPromise.current = null; throw e; });
+  const ensureSession = () => {
+    if (sessionId) return Promise.resolve(sessionId);
+    if (!sessionPromise.current) sessionPromise.current = appClient.entities.SesionMuestreo.create({
+      bloque_id: bloqueId, muestreador_name: user?.full_name || user?.email || "", started_at: new Date().toISOString(),
+      status: "borrador", photo_count: 0, fruit_count: 0,
+    }).then((s) => { setSessionId(s.id); return s.id; }).catch((e) => { sessionPromise.current = null; throw e; });
     return sessionPromise.current;
   };
+  const patch = (tempId, values) => setFotos((prev) => prev.map((f) => (f.tempId === tempId ? { ...f, ...values } : f)));
 
-  const processPhoto = async (nf, sid) => {
-      try {
-        const result = await savePhoto(appClient, nf, sid, variedadName, saved => {
-          setFotos(prev => prev.map(f => f.tempId === nf.tempId ? {...f, ...saved} : f));
-        });
-        setFotos(prev => prev.map(f => f.tempId === nf.tempId ? {...f, ...result} : f));
-      } catch (err) {
-        setError(err.message);
-        setFotos((prev) => prev.map((f) => (f.tempId === nf.tempId ? { ...f, status: "error" } : f)));
-      }
-  };
-
-  const retryPhoto = async (foto) => {
-    if(processing.current) return;
-    processing.current = true; setError("");
-    setFotos(prev => prev.map(f => f.tempId === foto.tempId ? {...f,status:"procesando"} : f));
-    try {await processPhoto(foto, await ensureSession());} catch(e) {setError(e.message);} finally {processing.current=false;}
-  };
-
-  const handleFiles = async (fileList, metadata = null) => {
-    if (processing.current) return;
-    processing.current = true; setError("");
+  const processPhoto = async (nf) => {
     try {
-    const sid = await ensureSession();
-    const files = await Promise.all(Array.from(fileList).map((f) => normalizeImage(f)));
-    const newFotos = files.map((file) => ({
-      tempId: Math.random().toString(36).slice(2),
-      previewUrl: URL.createObjectURL(file),
-      status: "procesando",
-      fruit_count_estimate: null,
-      file, metadata,
-    }));
-    previews.current.push(...newFotos.map(f=>f.previewUrl));
-    setFotos((prev) => [...prev, ...newFotos]);
+      const sid = await ensureSession();
+      const result = await savePhoto(appClient, nf, sid, variedadName, (saved) => patch(nf.tempId, saved));
+      patch(nf.tempId, result);
+    } catch (err) { setError(err.message); patch(nf.tempId, { status: "error" }); }
+  };
+  // Las fotos se guardan en orden aunque lleguen seguidas (modo continuo)
+  const enqueue = (nf) => { queue.current = queue.current.then(() => processPhoto(nf)); };
 
-    for (const nf of newFotos) await processPhoto(nf, sid);
-    } catch(e) {setError(e.message);} finally {processing.current = false;}
+  const addFiles = async (fileList, metadata = null) => {
+    setError("");
+    try {
+      const files = await Promise.all(Array.from(fileList).map((f) => normalizeImage(f)));
+      const nfs = files.map((file) => ({ tempId: Math.random().toString(36).slice(2), previewUrl: URL.createObjectURL(file), status: "procesando", file, metadata }));
+      previews.current.push(...nfs.map((f) => f.previewUrl));
+      setFotos((prev) => [...prev, ...nfs]);
+      nfs.forEach(enqueue);
+    } catch (e) { setError(e.message); }
   };
 
+  state.current = { auto, count: fotos.length, target, started };
   useEffect(() => {
     window.scanDepthResult = (result) => {
-      if (result.error) {setError(result.error);return;}
-      if (!result.base64) return;
-      const bytes=Uint8Array.from(atob(result.base64),c=>c.charCodeAt(0));
-      handleFiles([new File([bytes],"profundidad.jpg",{type:"image/jpeg"})],result.depthCapture);
+      if (result?.error) { setError(result.error); return; }
+      if (!result?.base64) { setAuto(false); return; } // cerró la cámara: se corta el modo continuo
+      const bytes = Uint8Array.from(atob(result.base64), (c) => c.charCodeAt(0));
+      addFiles([new File([bytes], "profundidad.jpg", { type: "image/jpeg" })], result.depthCapture);
+      const s = state.current;
+      if (s.auto && s.count + 1 < s.target) setTimeout(openNativeCamera, 700);
     };
-    return ()=>{delete window.scanDepthResult;};
+    return () => { delete window.scanDepthResult; };
   });
 
-  const frutosTotal = fotos.reduce((acc, f) => acc + (f.fruit_count_estimate || 0), 0);
-  const fotosListas = fotos.filter((f) => f.status === "listo").length;
-  const fotosGuardadas = fotos.filter(f => f.status === "listo" || f.status === "guardado").length;
-  const procesando = fotos.some((f) => f.status === "procesando");
+  const shoot = () => { setAuto(true); if (native()) openNativeCamera(); else setCameraOpen(true); };
+  const start = () => { if (!bloqueId) return; setStarted(true); ensureSession().catch((e) => setError(e.message)); if (native()) shoot(); };
 
-  const finalizar = async () => {
+  const measured = fotos.flatMap((f) => (f.status === "listo" ? f.fruits || [] : []));
+  const mm = measured.map((f) => f.diameter_mm).filter(Number.isFinite);
+  const reds = measured.map((f) => f.red_coverage_pct).filter(Number.isFinite);
+  const avg = mm.length ? mm.reduce((a, b) => a + b, 0) / mm.length : null;
+  const rojo = reds.length ? reds.reduce((a, b) => a + b, 0) / reds.length : null;
+  const pending = fotos.some((f) => f.status === "procesando");
+  const saved = fotos.filter((f) => f.status === "listo" || f.status === "guardado").length;
+  const toRepeat = fotos.filter((f) => f.status === "listo" && (f.fruits || []).length && (f.fruits || []).every((x) => !Number.isFinite(x.diameter_mm))).length;
+
+  const finish = async () => {
     setFinalizing(true); setError("");
     try {
-    const fotosDb = await appClient.entities.Foto.filter({ session_id: sessionId });
-    await appClient.entities.SesionMuestreo.update(sessionId, {
-      ...samplingSummary(fotosDb),
-      ended_at: new Date().toISOString(),
-    });
-    navigate(`/sesion/${sessionId}`);
-    } catch(e) {setError(e.message);} finally {setFinalizing(false);}
+      await queue.current;
+      const fotosDb = await appClient.entities.Foto.filter({ session_id: sessionId });
+      await appClient.entities.SesionMuestreo.update(sessionId, { ...samplingSummary(fotosDb), ended_at: new Date().toISOString() });
+      navigate(`/sesion/${sessionId}`);
+    } catch (e) { setError(e.message); } finally { setFinalizing(false); }
   };
 
-  return (
-    <AppShell>
-      <div className="max-w-3xl mx-auto px-5 md:px-8 pt-8 md:pt-10">
-        <h1 className="text-2xl font-semibold tracking-tight text-[#2a1a1d] mb-1">Nuevo muestreo</h1>
-        <p className="text-sm text-[#9b7f82] mb-6">Elegí el lote, centrá una fruta a unos 30 cm y la app dispara sola cuando está quieta y enfocada.</p>
+  if (farm.loading) return <AppShell><Loading /></AppShell>;
 
-        {error && <p role="alert" className="p-3 bg-red-50 text-red-800 rounded-xl mb-4">{error}</p>}
-        {!fincas.length || !bloques.length ? <p className="p-4 bg-white rounded-xl mb-4">Todavía no hay lotes configurados. {user?.role === "admin" && <Link to="/admin">Configurar finca y lote</Link>}</p> : null}
-        {cameraOpen && <GuidedCamera onClose={()=>setCameraOpen(false)} onCapture={(file,metadata)=>handleFiles([file],metadata)}/>}
-        <SelectorContexto
-          fincas={fincas}
-          bloques={bloques}
-          fincaId={fincaId}
-          bloqueId={bloqueId}
-          onFincaChange={(v) => {
-            if(sessionId) return;
-            setFincaId(v);
-            setBloqueId("");
-          }}
-          onBloqueChange={(v)=>{if(!sessionId)setBloqueId(v);}}
-          muestreador={muestreador}
-        />
-
-        {bloqueId && (
-          <div className="bg-white rounded-2xl border border-[#eee1dc] p-5 mt-5">
-            <div className="flex items-center justify-between mb-4">
-              <p className="text-sm font-semibold text-[#2a1a1d]">
-                Fotos guardadas · {fotosGuardadas}/{fotos.length} · {fotosListas} analizadas · ≈{frutosTotal} frutos
-              </p>
-              <button
-                disabled={procesando}
-                onClick={() => {
-                  if(window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify({type:"depth-capture"}));
-                  else setCameraOpen(true);
-                }}
-                className="flex items-center gap-2 bg-[#7a1f33] text-white text-sm font-medium px-4 py-2.5 rounded-xl hover:bg-[#631a29] transition-colors"
-              >
-                <Camera className="w-4 h-4" /> Tomar foto
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-
-                multiple
-                className="hidden"
-                onChange={(e) => e.target.files?.length && handleFiles(e.target.files)}
-              />
-            </div>
-
-            <button onClick={()=>fileInputRef.current?.click()} disabled={procesando} className="text-sm underline mb-4">Subir desde galería</button>
-            {fotos.length === 0 ? (
-              <p className="text-sm text-[#b79a9d] py-10 text-center">Todavía no hay fotos cargadas.</p>
-            ) : (
-              <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
-                {fotos.map((f) => (
-                  <div key={f.tempId}><FotoCaptura foto={f} />{f.status === "guardado" && <p className="text-xs text-amber-800 mt-2">Foto guardada. Análisis pendiente: {f.analysisError}</p>}{(f.status === "error" || f.status === "guardado") && <div className="flex flex-wrap gap-2 mt-2 text-xs"><button disabled={procesando} onClick={()=>retryPhoto(f)} className="underline">{f.status === "guardado" ? "Reintentar análisis" : "Reintentar guardado"}</button>{!f.photoId && <button disabled={procesando} onClick={()=>{URL.revokeObjectURL(f.previewUrl);setFotos(prev=>prev.filter(p=>p.tempId!==f.tempId));}} className="underline">Descartar</button>}</div>}{f.metadata?.distanceM && <p className="text-xs mt-1">Distancia: {Math.round(f.metadata.distanceM*100)} cm</p>}</div>
-                ))}
-              </div>
-            )}
-
-            {fotos.length > 0 && (
-              <button
-                disabled={procesando || finalizing || !fotosGuardadas || fotos.some(f=>f.status==="error")}
-                onClick={finalizar}
-                className="mt-6 w-full flex items-center justify-center gap-2 bg-[#2a1a1d] text-white text-sm font-medium py-3 rounded-xl disabled:opacity-50 hover:bg-black transition-colors"
-              >
-                {finalizing || procesando ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-                {procesando ? "Guardando y analizando fotos..." : finalizing ? "Guardando muestreo..." : fotosGuardadas > fotosListas ? "Guardar muestreo · análisis pendiente" : "Finalizar muestreo"}
-              </button>
-            )}
+  // Paso 1: elegir lote
+  if (!started) {
+    const otros = farm.fincaBloques.filter((b) => !sug.some((s) => s.id === b.id));
+    return (
+      <AppShell hideNav>
+        <div className="max-w-xl mx-auto min-h-[100dvh] flex flex-col px-5 pt-3">
+          <div className="flex items-center gap-1 -ml-3">
+            <Link to="/" aria-label="Cerrar" className="w-11 h-11 flex items-center justify-center"><X className="w-5 h-5" /></Link>
+            <h1 className="font-display text-[22px] font-bold flex-1 m-0">Nueva muestra</h1>
+            <FincaPicker fincas={farm.fincas} finca={farm.finca} onChange={(id) => { farm.setFincaId(id); setBloqueId(""); }} />
           </div>
-        )}
+          {error && <p role="alert" className="mt-2 p-3 rounded-xl bg-red-50 text-red-800">{error}</p>}
+          {!farm.fincaBloques.length ? (
+            <Card className="p-4 mt-4 text-sm">Todavía no hay lotes cargados. {user?.role === "admin" && <Link to="/admin" className="text-[#7A1426] underline">Cargar finca y lotes</Link>}</Card>
+          ) : (
+            <>
+              <p className="text-sm text-[#6E5A5D] mt-2 mb-0">¿Qué lote vas a muestrear?</p>
+              <div className="text-xs font-bold tracking-wide text-[#7A1426] mt-3">SUGERIDOS PARA HOY</div>
+              <div role="radiogroup" aria-label="Lotes sugeridos" className="flex flex-col gap-2 mt-2">
+                {sug.map((l) => {
+                  const on = l.id === bloqueId;
+                  return (
+                    <button key={l.id} type="button" role="radio" aria-checked={on} onClick={() => setBloqueId(l.id)}
+                      className={`flex items-center gap-3 w-full min-h-16 px-3.5 py-3 rounded-2xl bg-white text-left ${on ? "border-2 border-[#7A1426]" : "border border-[#EFE4E1]"}`}>
+                      <span aria-hidden="true" className={`w-[22px] h-[22px] rounded-full flex-none box-border ${on ? "border-[7px] border-[#7A1426]" : "border-2 border-[#CDBFBC]"}`} />
+                      <span className="flex-1"><b className="text-base">{l.name}</b><br /><span className="text-[13px] text-[#6E5A5D]">{l.why}</span></span>
+                    </button>
+                  );
+                })}
+              </div>
+              {otros.length > 0 && <>
+                <div className="text-xs font-bold tracking-wide text-[#6E5A5D] mt-4">OTROS LOTES</div>
+                <div className="flex flex-wrap gap-2 mt-2">
+                  {otros.map((b) => (
+                    <button key={b.id} type="button" aria-pressed={b.id === bloqueId} onClick={() => setBloqueId(b.id)}
+                      className={`h-11 px-4 rounded-full text-sm font-semibold border ${b.id === bloqueId ? "bg-[#7A1426] text-white border-[#7A1426]" : "bg-white border-[#E6D9D5]"}`}>{b.name}</button>
+                  ))}
+                </div>
+              </>}
+              <Card className="mt-4 p-3.5 flex items-center gap-3">
+                <span className="flex-1"><b className="text-[15px]">Frutas a medir</b><br /><span className="text-[13px] text-[#6E5A5D]">Una fruta por foto, de distintas plantas</span></span>
+                <button type="button" aria-label="Menos frutas" onClick={() => setTarget((t) => Math.max(10, t - 10))} className="w-11 h-11 rounded-full border border-[#E6D9D5] text-xl font-semibold">−</button>
+                <span className="font-display text-2xl font-bold w-9 text-center" aria-live="polite">{target}</span>
+                <button type="button" aria-label="Más frutas" onClick={() => setTarget((t) => Math.min(100, t + 10))} className="w-11 h-11 rounded-full border border-[#E6D9D5] text-xl font-semibold">+</button>
+              </Card>
+            </>
+          )}
+          <div className="flex-1" />
+          <div className="sticky bottom-0 bg-[#FAF7F5] pt-3 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+            <button type="button" disabled={!bloque} onClick={start} className="w-full flex items-center justify-center gap-2.5 h-[58px] rounded-2xl bg-[#7A1426] text-white font-bold text-[17px] disabled:opacity-50">
+              <Camera className="w-5 h-5" />{bloque ? `Empezar en ${bloque.name}` : "Elegí un lote"}
+            </button>
+            <div className="text-center text-xs text-[#6E5A5D] mt-2">Tomá la fruta entera, a 25–40 cm. La foto se dispara sola cuando está quieta.</div>
+          </div>
+        </div>
+      </AppShell>
+    );
+  }
+
+  // Paso 2: captura
+  const n = fotos.length;
+  return (
+    <AppShell hideNav>
+      {cameraOpen && <GuidedCamera onClose={() => setCameraOpen(false)} onCapture={(file, metadata) => addFiles([file], metadata)} />}
+      <div className="max-w-xl mx-auto min-h-[100dvh] flex flex-col px-5 pt-3">
+        <div className="flex items-center gap-2">
+          <button type="button" aria-label="Salir de la muestra" onClick={() => { if (!n) { setStarted(false); return; } if (window.confirm(saved ? "Salir sin terminar? Las fotos ya guardadas quedan en la muestra." : "Salir de la muestra?")) navigate(sessionId ? `/sesion/${sessionId}` : "/"); }} className="w-11 h-11 -ml-3 flex items-center justify-center"><X className="w-5 h-5" /></button>
+          <div className="flex-1 min-w-0">
+            <div className="font-display text-[22px] font-bold truncate">{bloque?.name}</div>
+            <div className="text-[13px] text-[#6E5A5D]">{n} de {target} frutas{pending ? " · analizando…" : ""}</div>
+          </div>
+          {native() && (
+            <label className="flex items-center gap-2 text-[13px] font-semibold min-h-11">
+              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} className="w-5 h-5 accent-[#7A1426]" />
+              Seguido
+            </label>
+          )}
+        </div>
+        <div className="h-1.5 rounded-full bg-[#F1E7E4] mt-2" role="progressbar" aria-valuemin={0} aria-valuemax={target} aria-valuenow={n}>
+          <div className="h-1.5 rounded-full bg-[#7A1426] transition-all" style={{ width: `${Math.min(100, (n / target) * 100)}%` }} />
+        </div>
+        {error && <p role="alert" className="mt-3 p-3 rounded-xl bg-red-50 text-red-800">{error}</p>}
+
+        <div className="mt-3 bg-[#7A1426] text-white rounded-[20px] p-4 flex items-end gap-4">
+          <div className="flex-1">
+            <div className="text-[13px] opacity-85">Promedio en vivo</div>
+            <div><span className="font-display text-[40px] font-bold leading-none">{fmt(avg)}</span> <span className="opacity-90">mm</span></div>
+          </div>
+          <div className="text-right">
+            <div className="text-[13px] opacity-85">Rojo</div>
+            <div className="font-display text-2xl font-bold">{Number.isFinite(rojo) ? `${Math.round(rojo)}%` : "—"}</div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-4 gap-2 mt-3">
+          {[...fotos].reverse().map((f) => {
+            const fr = (f.fruits || [])[0];
+            const ok = Number.isFinite(fr?.diameter_mm);
+            const bad = f.status === "error" || (f.status === "listo" && !ok);
+            return (
+              <div key={f.tempId} className={`bg-white rounded-xl p-1.5 text-center ${bad ? "border-2 border-[#B7791F]" : "border border-[#EFE4E1]"}`}>
+                <div className="relative">
+                  <img src={f.previewUrl} alt="" className="w-full aspect-square object-cover rounded-lg" />
+                  {f.status === "procesando" && <span className="absolute inset-0 flex items-center justify-center bg-white/50 rounded-lg"><Loader2 className="w-5 h-5 animate-spin text-[#7A1426]" /></span>}
+                </div>
+                <div className="text-xs font-bold mt-1">{f.status === "procesando" ? "…" : ok ? `${fmt(fr.diameter_mm)} mm` : f.status === "error" ? "Error" : f.status === "guardado" ? "Pendiente" : "Sin calibre"}</div>
+                {bad && (
+                  <div className="text-[10px] text-[#6E5A5D] leading-tight">
+                    {fr?.lidar_silueta?.reason ? reasonText(fr.lidar_silueta.reason) : f.status === "listo" && !fr ? "sin granada" : ""}
+                    {(f.status === "error" || f.status === "guardado") && <button type="button" onClick={() => { patch(f.tempId, { status: "procesando" }); enqueue(f); }} className="block mx-auto underline text-[#7A1426] py-1">Reintentar</button>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {n === 0 && <Card className="p-5 mt-3 text-center text-sm text-[#6E5A5D]">Apuntá a una granada entera, de frente, a unos 30 cm. Cuando el aro se pone verde la foto se toma sola.</Card>}
+        {toRepeat > 0 && <p className="text-[13px] text-[#7A4E0E] mt-3">{toRepeat} {toRepeat === 1 ? "foto quedó" : "fotos quedaron"} sin calibre: sacá otra de una fruta distinta.</p>}
+
+        <div className="flex-1" />
+        <div className="sticky bottom-0 bg-[#FAF7F5] pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+          <div className="flex items-center gap-3.5">
+            <button type="button" onClick={() => fileInput.current?.click()} className="flex-1 h-[52px] rounded-2xl border border-[#E6D9D5] bg-white font-semibold flex items-center justify-center gap-2"><ImagePlus className="w-5 h-5" />Galería</button>
+            <button type="button" onClick={shoot} aria-label="Tomar foto" className="w-[72px] h-[72px] rounded-full bg-[#7A1426] border-4 border-white shadow-[0_6px_16px_rgba(122,20,38,.35)] flex items-center justify-center text-white active:scale-95 transition-transform"><Camera className="w-7 h-7" /></button>
+            <button type="button" disabled={!saved || finalizing} onClick={finish} className="flex-1 h-[52px] rounded-2xl bg-[#2A1A1D] text-white font-bold flex items-center justify-center gap-2 disabled:opacity-40">
+              {finalizing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Check className="w-5 h-5" />}Terminar
+            </button>
+          </div>
+          {pending && finalizing && <div className="text-center text-xs text-[#6E5A5D] mt-2 flex items-center justify-center gap-1"><RotateCcw className="w-3 h-3" />Esperando que terminen de analizarse las fotos…</div>}
+          <input ref={fileInput} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { if (e.target.files?.length) addFiles(e.target.files); e.target.value = ""; }} />
+        </div>
       </div>
     </AppShell>
   );

@@ -1,199 +1,134 @@
-import { measuredMean } from "@/lib/capture/metrics";
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, Link } from "react-router-dom";
+import { ArrowLeft, Camera, ChevronRight, Download, Link2, Check } from "lucide-react";
+import moment from "moment";
 import { appClient } from "@/api/appClient";
 import AppShell from "@/components/layout/AppShell";
-import EstructuraCalibre from "@/components/bloque/EstructuraCalibre";
-import ColorHistograma from "@/components/bloque/ColorHistograma";
 import FotosGrid from "@/components/bloque/FotosGrid";
-import { ArrowLeft, Download, Link2, BarChart3, ChevronLeft, ChevronRight, Check } from "lucide-react";
-import moment from "moment";
-
-const weekKey = (s) => `${moment(s.started_at).isoWeekYear()}-W${String(moment(s.started_at).isoWeek()).padStart(2, "0")}`;
+import { Card, ColorStack, Kpi, Loading, Segmented, StatusBadge, TrendChart } from "@/components/r";
+import { useAuth } from "@/lib/AuthContext";
+import { classDistribution, colorDistribution, fmt, lotStats, projectDate } from "@/lib/farm";
 
 export default function BloqueDetalle() {
   const { id } = useParams();
-  const [bloque, setBloque] = useState(null);
-  const [variedad, setVariedad] = useState(null);
-  const [finca, setFinca] = useState(null);
-  const [sesiones, setSesiones] = useState([]);
-  const [fotos, setFotos] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [weekIdx, setWeekIdx] = useState(0);
+  const { user } = useAuth();
+  const [d, setD] = useState(null);
+  const [error, setError] = useState("");
+  const [tab, setTab] = useState("Calibre");
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     (async () => {
-      const b = await appClient.entities.Bloque.get(id);
-      setBloque(b);
-      const [f, s, v] = await Promise.all([
-        appClient.entities.Finca.get(b.finca_id),
+      const bloque = await appClient.entities.Bloque.get(id);
+      const [finca, sesiones, metas, variedad, clases] = await Promise.all([
+        appClient.entities.Finca.get(bloque.finca_id),
         appClient.entities.SesionMuestreo.filter({ bloque_id: id }, "-started_at"),
-        b.variedad_id ? appClient.entities.Variedad.get(b.variedad_id) : Promise.resolve(null),
+        appClient.entities.MetaBloque.filter({ bloque_id: id }),
+        bloque.variedad_id ? appClient.entities.Variedad.get(bloque.variedad_id) : null,
+        bloque.variedad_id ? appClient.entities.ClaseComercial.filter({ variedad_id: bloque.variedad_id }) : [],
       ]);
-      setFinca(f);
-      setSesiones(s);
-      setVariedad(v);
-      const fotosPorSesion = await Promise.all(
-        s.map((ses) => appClient.entities.Foto.filter({ session_id: ses.id }))
-      );
-      setFotos(fotosPorSesion.flat());
-      setLoading(false);
-    })();
+      const lastDone = sesiones.find((s) => s.status === "listo");
+      const fotos = lastDone ? await appClient.entities.Foto.filter({ session_id: lastDone.id }) : [];
+      setD({ bloque, finca, sesiones, metas, variedad, clases, fotos, lastDone });
+    })().catch((e) => setError(e.message));
   }, [id]);
 
-  const listas = useMemo(() => sesiones.filter((s) => s.status === "listo"), [sesiones]);
-  // Semanas con muestreos completados (asc)
-  const semanas = useMemo(() => [...new Set(listas.map(weekKey))].sort(), [listas]);
+  const stat = useMemo(() => d && lotStats({ bloques: [d.bloque], sesiones: d.sesiones, metas: d.metas })[0], [d]);
+  if (error) return <AppShell><p role="alert" className="m-5 p-3 rounded-xl bg-red-50 text-red-800">{error}</p></AppShell>;
+  if (!d) return <AppShell><Loading /></AppShell>;
 
-  if (loading) return <AppShell><div className="py-24 text-center text-[#b79a9d]">Cargando...</div></AppShell>;
+  const done = [...stat.sesiones];
+  const cal = tab === "Calibre";
+  const series = done.map((s) => ({ t: s.started_at, v: cal ? s.avg_diameter_mm : s.red_pct })).filter((p) => Number.isFinite(p.v)).slice(-12);
+  const meta = cal ? stat.meta?.target_diameter_mm : stat.meta?.target_red_pct;
+  const goal = Number.isFinite(meta) && meta > (stat.cal ?? 0) + 0.5 ? meta : 80;
+  const when = cal ? projectDate(series, goal) : null;
+  const fruits = d.fotos.flatMap((f) => f.fruits || []);
+  const dist = classDistribution(fruits, d.clases);
+  const maxN = Math.max(1, ...dist.map((b) => b.n));
+  const prevRojo = [...done].reverse().filter((s) => Number.isFinite(s.red_pct))[1]?.red_pct;
+  const puedeMuestrear = user?.role !== "lector";
 
   const exportCsv = () => {
-    const rows = [["Fecha", "Frutos", "Media mm", "% Rojo"]];
-    listas.forEach((s) =>
-      rows.push([
-        moment(s.started_at).format("YYYY-MM-DD"),
-        s.fruit_count || 0,
-        s.avg_diameter_mm?.toFixed(1) ?? "",
-        (s.red_pct || 0).toFixed(1),
-      ])
-    );
-    const csv = rows.map((r) => r.join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
+    const rows = [["Fecha", "Muestreador", "Frutas", "Calibre mm", "% Rojo"], ...done.map((s) => [moment(s.started_at).format("YYYY-MM-DD"), s.muestreador_name || "", s.fruit_count || 0, s.avg_diameter_mm?.toFixed(1) ?? "", s.red_pct?.toFixed(1) ?? ""])];
     const a = document.createElement("a");
-    a.href = url;
-    a.download = `${bloque.name}-export.csv`;
-    a.click();
+    a.href = URL.createObjectURL(new Blob([rows.map((r) => r.join(",")).join("\n")], { type: "text/csv" }));
+    a.download = `${d.bloque.name}.csv`; a.click();
   };
-
   const share = async () => {
-    await navigator.clipboard.writeText(window.location.href);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    const text = `${d.bloque.name}: ${fmt(stat.cal)} mm${Number.isFinite(stat.rojo) ? `, ${Math.round(stat.rojo)}% rojo` : ""} (${stat.when})`;
+    try { if (navigator.share) await navigator.share({ title: d.bloque.name, text, url: location.href }); else { await navigator.clipboard.writeText(`${text}\n${location.href}`); setCopied(true); setTimeout(() => setCopied(false), 2000); } } catch { /* cancelado */ }
   };
-
-  const semanaActual = semanas[Math.min(weekIdx, semanas.length - 1)] || null;
-
-  const sesionesSemana = semanaActual ? listas.filter((s) => weekKey(s) === semanaActual) : [];
-  const idsSemana = new Set(sesionesSemana.map((s) => s.id));
-  const fotosSemana = fotos.filter((f) => idsSemana.has(f.session_id));
-  const frutosSemana = fotosSemana.flatMap((f) => f.fruits || []);
-  const avgDiamSemana = measuredMean(frutosSemana.map(f => f.diameter_mm)) ?? measuredMean(sesionesSemana.map(s => s.avg_diameter_mm));
 
   return (
     <AppShell>
-      <div className="max-w-5xl mx-auto px-5 md:px-8 pt-8 md:pt-10 pb-10">
-        <Link to="/lotes" className="flex items-center gap-1.5 text-sm text-[#9ca3af] mb-4 hover:text-[#3b82f6]">
-          <ArrowLeft className="w-4 h-4" /> Lotes
-        </Link>
-
-        <div className="flex items-center justify-between mb-5">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-[#1f2937]">{bloque.name}</h1>
-            <p className="text-sm text-[#6b7280] mt-0.5">{finca?.name}</p>
+      <div className="max-w-5xl mx-auto px-3 md:px-8 pt-3 md:pt-8">
+        <div className="flex items-center gap-1">
+          <Link to="/lotes" aria-label="Volver a lotes" className="w-11 h-11 flex items-center justify-center"><ArrowLeft className="w-5 h-5" /></Link>
+          <div className="flex-1 min-w-0">
+            <h1 className="font-display text-2xl font-bold m-0 truncate">{d.bloque.name}</h1>
+            <div className="text-[13px] text-[#6E5A5D] truncate">{[d.finca?.name, d.variedad?.name, `${done.length} muestras`].filter(Boolean).join(" · ")}</div>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={exportCsv}
-              className="flex items-center gap-2 bg-white border border-[#e5e7eb] text-sm font-medium px-3.5 py-2 rounded-lg hover:bg-[#f9fafb] text-[#374151]"
-            >
-              <Download className="w-4 h-4" /> <span className="hidden sm:inline">Exportar</span>
-            </button>
-            <button
-              onClick={share}
-              className="flex items-center gap-2 bg-white border border-[#e5e7eb] text-sm font-medium px-3.5 py-2 rounded-lg hover:bg-[#f9fafb] text-[#374151]"
-            >
-              {copied ? <Check className="w-4 h-4 text-[#2f6b4f]" /> : <Link2 className="w-4 h-4" />}
-              <span className="hidden sm:inline">{copied ? "Copiado" : "Compartir"}</span>
-            </button>
-          </div>
+          <StatusBadge status={stat.status} />
+          <button onClick={share} aria-label="Compartir" className="w-11 h-11 flex items-center justify-center">{copied ? <Check className="w-5 h-5 text-[#2F7D4F]" /> : <Link2 className="w-5 h-5" />}</button>
+          <button onClick={exportCsv} aria-label="Descargar planilla" className="w-11 h-11 hidden sm:flex items-center justify-center"><Download className="w-5 h-5" /></button>
         </div>
 
-        {/* Barra resumen del lote */}
-        <div className="bg-white rounded-xl border border-[#e5e7eb] px-4 py-3.5 mb-4 flex flex-wrap items-center gap-x-5 gap-y-2">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[#1f2937]">
-            <BarChart3 className="w-4 h-4 text-[#6b7280]" /> {bloque.name}
+        <div className="px-2 md:px-0">
+          <div className="grid grid-cols-2 gap-2.5 mt-3">
+            <Kpi big label="Calibre" value={fmt(stat.cal)} unit="mm"
+              note={[Number.isFinite(stat.growth) && `${stat.growth >= 0 ? "+" : ""}${fmt(stat.growth)} mm/sem`, Number.isFinite(stat.meta?.target_diameter_mm) && `meta ${fmt(stat.meta.target_diameter_mm, 0)}`].filter(Boolean).join(" · ") || stat.when}
+              noteTone={stat.status === "bajo" ? "bad" : stat.status === "cerca" ? "warn" : "good"} />
+            <Kpi big label="Color rojo" value={Number.isFinite(stat.rojo) ? `${Math.round(stat.rojo)}%` : "—"}
+              note={Number.isFinite(prevRojo) && Number.isFinite(stat.rojo) ? `${stat.rojo - prevRojo >= 0 ? "+" : ""}${Math.round(stat.rojo - prevRojo)} pts vs. anterior` : stat.when} noteTone="good" />
           </div>
-          <div className="text-xs text-[#6b7280]">
-            Cultivar: <span className="font-medium text-[#374151]">{variedad?.name || "-"}</span>
-          </div>
-          <div className="text-xs text-[#6b7280]">
-            Hectáreas: <span className="font-medium text-[#374151]">{bloque.area_ha || "-"}</span>
-          </div>
-          <div className="text-xs text-[#6b7280]">
-            Semana: <span className="font-medium text-[#374151]">{semanaActual || "-"}</span>
-          </div>
-          <div className="text-xs text-[#6b7280]">
-            Frutos medidos: <span className="font-medium text-[#374151]">{frutosSemana.length}</span>
-          </div>
-          <div className="text-xs text-[#6b7280]">
-            Muestreos: <span className="font-medium text-[#374151]">{sesionesSemana.length}</span>
-          </div>
-          {semanas.length > 0 && (
-            <div className="ml-auto flex items-center gap-1">
-              <button
-                onClick={() => setWeekIdx((i) => Math.max(0, i - 1))}
-                disabled={weekIdx === 0}
-                className="p-1 rounded-md hover:bg-[#f3f4f6] disabled:opacity-40"
-              >
-                <ChevronLeft className="w-4 h-4 text-[#6b7280]" />
-              </button>
-              <span className="text-xs font-medium text-[#374151] min-w-[64px] text-center">Semana {semanaActual?.split("W")[1] || "-"}</span>
-              <button
-                onClick={() => setWeekIdx((i) => Math.min(semanas.length - 1, i + 1))}
-                disabled={weekIdx >= semanas.length - 1}
-                className="p-1 rounded-md hover:bg-[#f3f4f6] disabled:opacity-40"
-              >
-                <ChevronRight className="w-4 h-4 text-[#6b7280]" />
-              </button>
-            </div>
-          )}
-        </div>
 
-        {/* Estructura de calibre + Color */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-          <div className="md:col-span-2 bg-white rounded-xl border border-[#e5e7eb] p-5">
-            <div className="flex items-center justify-between mb-4">
-              <p className="text-sm font-semibold text-[#1f2937]">Estructura de calibre</p>
-              <p className="text-xs text-[#6b7280]">
-                Calibre promedio: <span className="font-semibold text-[#374151]">{avgDiamSemana ? avgDiamSemana.toFixed(1) : "-"} mm</span>
-              </p>
-            </div>
-            <EstructuraCalibre fruits={frutosSemana} />
-          </div>
-          <div className="bg-white rounded-xl border border-[#e5e7eb] p-5">
-            <p className="text-sm font-semibold text-[#1f2937] mb-4">Color</p>
-            <ColorHistograma fruits={frutosSemana} />
-          </div>
-        </div>
+          <div className="md:grid md:grid-cols-2 md:gap-4">
+            <Card className="p-3.5 mt-3">
+              <Segmented label="Gráfico" options={["Calibre", "Color"]} value={tab} onChange={setTab} />
+              <div className="mt-2.5">
+                <TrendChart points={series} meta={meta} metaLabel={Number.isFinite(meta) ? (cal ? `Meta ${fmt(meta, 0)} mm` : `Meta ${Math.round(meta)}% rojo`) : null}
+                  label={cal ? "Evolución del calibre" : "Evolución del color rojo"} />
+              </div>
+              {series.length > 1 && <div className="flex justify-between text-[11px] text-[#6E5A5D]"><span>{moment(series[0].t).format("D MMM")}</span><span>{moment(series.at(-1).t).format("D MMM")}</span></div>}
+              {cal && when && <div className="text-xs text-[#6E5A5D] mt-2">Al ritmo actual llega a {fmt(goal, 0)} mm el {moment(when).format("D [de] MMMM")}.</div>}
+            </Card>
 
-        {/* Imágenes de frutas */}
-        <div className="bg-white rounded-xl border border-[#e5e7eb] p-5 mb-4">
-          <p className="text-sm font-semibold text-[#1f2937] mb-4">Imágenes de frutas</p>
-          <FotosGrid fotos={fotosSemana} />
-        </div>
+            <Card className="p-3.5 mt-3">
+              <div className="font-bold text-[15px]">Distribución de calibres</div>
+              <div className="text-xs text-[#6E5A5D]">{d.lastDone ? `Última muestra · ${fruits.filter((f) => Number.isFinite(f.diameter_mm)).length} frutas` : "Sin muestras todavía"}</div>
+              <div className="flex items-end gap-2 h-28 mt-3">
+                {dist.map((b) => (
+                  <div key={b.label} className="flex-1 flex flex-col items-center gap-1 min-w-0">
+                    <span className="text-[11px] text-[#6E5A5D]">{b.n}</span>
+                    <div className="w-full rounded-t-md rounded-b-sm" style={{ height: Math.max(2, Math.round((b.n / maxN) * 72)), background: b.n === maxN && b.n ? "#7A1426" : "#D9B8BE" }} />
+                    <span className="text-[10px] text-center leading-tight truncate w-full">{b.label}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="font-bold text-[15px] mt-4 mb-2">Color</div>
+              <ColorStack dist={colorDistribution(fruits)} />
+            </Card>
+          </div>
 
-        {/* Sesiones */}
-        <div className="bg-white rounded-xl border border-[#e5e7eb] p-5">
-          <p className="text-sm font-semibold text-[#1f2937] mb-2">Sesiones</p>
-          {sesiones.length === 0 ? (
-            <p className="text-sm text-[#9ca3af] py-6 text-center">Sin sesiones todavía.</p>
-          ) : (
-            <div className="space-y-1">
-              {sesiones.map((s) => (
-                <Link
-                  to={`/sesion/${s.id}`}
-                  key={s.id}
-                  className="flex items-center justify-between py-2.5 px-2 rounded-lg hover:bg-[#f9fafb] border-b border-[#f3f4f6] last:border-0"
-                >
-                  <span className="text-sm text-[#6b7280]">
-                    {moment(s.started_at).format("DD/MM/YYYY")} · {weekKey(s)}
-                  </span>
-                  <span className="text-sm text-[#1f2937] font-medium">{s.fruit_count || 0} frutos</span>
-                </Link>
-              ))}
-            </div>
+          <h2 className="font-display text-lg font-bold mt-5 mb-2">Últimas muestras</h2>
+          <div className="flex flex-col gap-2">
+            {d.sesiones.length === 0 && <Card className="p-4 text-sm text-[#6E5A5D]">Todavía no se muestreó este lote.</Card>}
+            {d.sesiones.slice(0, 6).map((s) => (
+              <Link key={s.id} to={`/sesion/${s.id}`} className="flex items-center gap-3 bg-white border border-[#EFE4E1] rounded-2xl px-3.5 py-3 hover:border-[#7A1426]/30">
+                <span className="flex-1 min-w-0"><b>{moment(s.started_at).calendar(null, { sameDay: "[Hoy] HH:mm", lastDay: "[Ayer] HH:mm", lastWeek: "dddd D", sameElse: "D MMM" })}</b>{s.muestreador_name ? ` · ${s.muestreador_name}` : ""}<br />
+                  <span className="text-[13px] text-[#6E5A5D]">{s.status !== "listo" ? "En curso" : `${s.fruit_count || 0} frutas · ${fmt(s.avg_diameter_mm)} mm${Number.isFinite(s.red_pct) ? ` · ${Math.round(s.red_pct)}% rojo` : ""}`}</span></span>
+                <ChevronRight className="w-5 h-5 text-[#9A8A8C]" />
+              </Link>
+            ))}
+          </div>
+
+          {d.fotos.length > 0 && <Card className="p-3.5 mt-4"><div className="font-bold text-[15px] mb-3">Fotos de la última muestra</div><FotosGrid fotos={d.fotos} /></Card>}
+
+          {puedeMuestrear && (
+            <Link to={`/nueva-sesion?bloque=${d.bloque.id}`} className="mt-4 flex items-center justify-center gap-2.5 h-14 rounded-2xl bg-[#7A1426] text-white font-bold text-base hover:bg-[#631020]">
+              <Camera className="w-5 h-5" />Muestrear {d.bloque.name}
+            </Link>
           )}
         </div>
       </div>

@@ -16,6 +16,7 @@ import NuevaSesion from './pages/NuevaSesion';
 import SesionResultado from './pages/SesionResultado';
 import BloqueDetalle from './pages/BloqueDetalle';
 import Comparar from './pages/Comparar';
+import Muestras from './pages/Muestras';
 import Admin from './pages/Admin';
 import RoleRoute from './components/RoleRoute';
 import OfflineBridge from './components/OfflineBridge';
@@ -46,6 +47,7 @@ const AuthenticatedApp = () => {
       <Route element={<RoleRoute roles={["admin", "muestreador"]} />}>
         <Route path="/nueva-sesion" element={<NuevaSesion />} />
       </Route>
+      <Route path="/muestras" element={<Muestras />} />
       <Route path="/sesion/:id" element={<SesionResultado />} />
       <Route path="/bloque/:id" element={<BloqueDetalle />} />
       <Route path="/comparar" element={<Comparar />} />
