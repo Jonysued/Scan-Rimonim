@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Camera, Check, ImagePlus, Loader2, RotateCcw, X } from "lucide-react";
+import { Camera, Check, ChevronRight, ImagePlus, Loader2, RotateCcw, X } from "lucide-react";
 import { appClient } from "@/api/appClient";
 import AppShell from "@/components/layout/AppShell";
 import GuidedCamera from "@/components/sesion/GuidedCamera";
-import { Card, FincaPicker, Loading } from "@/components/r";
+import { Card, Loading } from "@/components/r";
 import normalizeImage from "@/lib/normalizeImage";
 import { useAuth } from "@/lib/AuthContext";
 import { useFarmData } from "@/hooks/useFarmData";
@@ -21,6 +21,7 @@ export default function NuevaSesion() {
   const { user } = useAuth();
   const farm = useFarmData();
   const [bloqueId, setBloqueId] = useState(params.get("bloque") || "");
+  const [fincaChosen, setFincaChosen] = useState(Boolean(params.get("bloque")));
   const [target, setTarget] = useState(40);
   const [started, setStarted] = useState(false);
   const [sessionId, setSessionId] = useState(null);
@@ -37,7 +38,11 @@ export default function NuevaSesion() {
   useEffect(() => () => previews.current.forEach(URL.revokeObjectURL), []);
 
   const sug = useMemo(() => suggestions(farm.stats, 3), [farm.stats]);
-  useEffect(() => { if (!bloqueId && sug[0]) setBloqueId(sug[0].id); }, [sug, bloqueId]);
+  useEffect(() => {
+    const b = farm.bloques.find((x) => x.id === params.get("bloque"));
+    if (b && farm.finca?.id !== b.finca_id) farm.setFincaId(b.finca_id);
+  }, [farm.bloques]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (fincaChosen && !bloqueId && sug[0]) setBloqueId(sug[0].id); }, [sug, bloqueId, fincaChosen]);
   const bloque = farm.bloques.find((b) => b.id === bloqueId);
   const variedadName = farm.variedades.find((v) => v.id === bloque?.variedad_id)?.name;
 
@@ -118,10 +123,26 @@ export default function NuevaSesion() {
           <div className="flex items-center gap-1 -ml-3">
             <Link to="/" aria-label="Cerrar" className="w-11 h-11 flex items-center justify-center"><X className="w-5 h-5" /></Link>
             <h1 className="font-display text-[22px] font-bold flex-1 m-0">Nueva muestra</h1>
-            <FincaPicker fincas={farm.fincas} finca={farm.finca} onChange={(id) => { farm.setFincaId(id); setBloqueId(""); }} />
+            {fincaChosen && farm.fincas.length > 1 && <button type="button" onClick={() => { setFincaChosen(false); setBloqueId(""); }} className="h-11 px-3.5 rounded-full border border-[#E6D9D5] bg-white text-sm font-semibold">{farm.finca?.name} · Cambiar</button>}
           </div>
           {error && <p role="alert" className="mt-2 p-3 rounded-xl bg-red-50 text-red-800">{error}</p>}
-          {!farm.fincaBloques.length ? (
+          {!fincaChosen ? (
+            <>
+              <p className="text-sm text-[#6E5A5D] mt-2 mb-0">¿En qué finca vas a muestrear?</p>
+              <div className="flex flex-col gap-2.5 mt-3">
+                {farm.fincas.map((f) => {
+                  const n = farm.bloques.filter((b) => b.finca_id === f.id).length;
+                  return (
+                    <button key={f.id} type="button" onClick={() => { farm.setFincaId(f.id); setBloqueId(""); setFincaChosen(true); }}
+                      className="flex items-center gap-3 w-full min-h-[72px] px-4 py-3 rounded-2xl bg-white border border-[#EFE4E1] text-left hover:border-[#7A1426]/40 active:scale-[.99] transition-transform">
+                      <span className="flex-1"><b className="font-display text-xl">{f.name}</b><br /><span className="text-[13px] text-[#6E5A5D]">{n} {n === 1 ? "lote" : "lotes"}</span></span>
+                      <ChevronRight className="w-5 h-5 text-[#9A8A8C]" />
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : !farm.fincaBloques.length ? (
             <Card className="p-4 mt-4 text-sm">Todavía no hay lotes cargados. {user?.role === "admin" && <Link to="/admin" className="text-[#7A1426] underline">Cargar finca y lotes</Link>}</Card>
           ) : (
             <>
@@ -157,12 +178,12 @@ export default function NuevaSesion() {
             </>
           )}
           <div className="flex-1" />
-          <div className="sticky bottom-0 bg-[#FAF7F5] pt-3 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+          {fincaChosen && <div className="sticky bottom-0 bg-[#FAF7F5] pt-3 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
             <button type="button" disabled={!bloque} onClick={start} className="w-full flex items-center justify-center gap-2.5 h-[58px] rounded-2xl bg-[#7A1426] text-white font-bold text-[17px] disabled:opacity-50">
               <Camera className="w-5 h-5" />{bloque ? `Empezar en ${bloque.name}` : "Elegí un lote"}
             </button>
             <div className="text-center text-xs text-[#6E5A5D] mt-2">Tomá la fruta entera, a 25–40 cm. La foto se dispara sola cuando está quieta.</div>
-          </div>
+          </div>}
         </div>
       </AppShell>
     );
