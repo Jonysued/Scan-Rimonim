@@ -75,3 +75,54 @@ test('fotos viejas sin calibre se recalculan para mostrar, sin tocar medidas exi
   assert.ok(Math.abs(shown.fruits[0].diameter_mm-80)<2.5);assert.deepEqual(photo,before);
   assert.equal(photoWithDiameterEstimates({...photo,fruits:[{...fruit,diameter_mm:82}]}).fruits[0].diameter_mm,82);
 });
+
+// Granada como esferoide (a = radio ecuatorial, c = semieje polar) con el eje U en cualquier dirección.
+// Se simula la foto por trazado de rayos: silueta exacta en perspectiva y profundidad LiDAR.
+function spheroid({a=42,c=37,center=[0,0,340],U=[0,-1,0],crown=true,w=192,h=256,fx=220}={}) {
+  const cx=w/2,cy=h/2,n=Math.hypot(...U);U=U.map(v=>v/n);
+  const dot=(p,q)=>p[0]*q[0]+p[1]*q[1]+p[2]*q[2];
+  const hitT=(x,y)=>{const d=[(x-cx)/fx,(y-cy)/fx,1],du=dot(d,U),cu=dot(center,U);
+    const A=(dot(d,d)-du*du)/a**2+du*du/c**2,B=(-2*dot(d,center)+2*du*cu)/a**2-2*du*cu/c**2,C=(dot(center,center)-cu*cu)/a**2+cu*cu/c**2-1;
+    const disc=B*B-4*A*C;return disc<0?null:(-B-Math.sqrt(disc))/(2*A);};
+  const depth_mm=Array(w*h).fill(1000),confidence=Array(w*h).fill(2);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const t=hitT(x+.5,y+.5);if(t)depth_mm[y*w+x]=Math.round(t);}
+  const pc={x:cx+fx*center[0]/center[2],y:cy+fx*center[1]/center[2]};
+  const tip3=center.map((v,i)=>v+c*U[i]),tip={x:cx+fx*tip3[0]/tip3[2],y:cy+fx*tip3[1]/tip3[2]};
+  let contour=[];
+  for(let i=0;i<160;i++){const th=i*Math.PI/80;let lo=0,hi=150;
+    for(let k=0;k<40;k++){const m=(lo+hi)/2;hitT(pc.x+m*Math.cos(th),pc.y+m*Math.sin(th))?lo=m:hi=m;}
+    contour.push({x:pc.x+lo*Math.cos(th),y:pc.y+lo*Math.sin(th)});}
+  const r=Math.max(...contour.map(p=>Math.hypot(p.x-pc.x,p.y-pc.y)));
+  let crownPoly=null;
+  const tipDist=Math.hypot(tip.x-pc.x,tip.y-pc.y);
+  if(crown){
+    crownPoly=Array.from({length:8},(_,i)=>({x:(tip.x+.22*r*Math.cos(i*Math.PI/4))/w,y:(tip.y+.22*r*Math.sin(i*Math.PI/4))/h}));
+    // la corona sobresale del contorno cuando se ve de costado
+    if(tipDist>r*.5)contour=contour.map(p=>{const d=Math.hypot(p.x-tip.x,p.y-tip.y);if(d>.25*r)return p;
+      const ux=(p.x-pc.x),uy=(p.y-pc.y),l=Math.hypot(ux,uy);return {x:p.x+ux/l*.25*r*(1-d/(.25*r)),y:p.y+uy/l*.25*r*(1-d/(.25*r))};});
+  }
+  return {metadata:{version:1,source:'arkit-scene-depth',orientation:'portrait-clockwise',width:w,height:h,image_width:w*6,image_height:h*6,depth_mm,confidence,intrinsics:{fx,fy:fx,cx,cy}},
+    contour:contour.map(p=>({x:p.x*1000/w,y:p.y*1000/h})),crown:crownPoly};
+}
+const near=(r,mm,tol=0.025)=>{assert.equal(r.status,'ok',JSON.stringify({...r,depth_mm:undefined}));assert.ok(Math.abs(r.diameter_mm-mm)/mm<tol,`esperado ${mm}, dio ${r.diameter_mm} (${r.view})`);};
+const s2=Math.SQRT1_2;
+test('granada achatada: mismo calibre desde arriba, de costado e inclinada',()=>{
+  for(const [U,crown] of [[[0,0,-1],true],[[0,0,-1],false],[[0,-1,0],true],[[0,-1,0],false],[[0,-s2,-s2],true],[[s2,0,-s2],true],[[0.5,-0.8,-0.33],true],[[1,0,0],true]]){
+    const {metadata,contour,crown:cp}=spheroid({U,crown});near(estimateLidarDiameter(metadata,contour,cp),84);
+  }
+});
+test('de costado a 25, 30 y 40 cm',()=>{
+  for(const z of [250,300,400]){const {metadata,contour,crown}=spheroid({center:[0,0,z+42]});near(estimateLidarDiameter(metadata,contour,crown),84);}
+});
+test('fruta fuera del centro de la foto (perspectiva corregida)',()=>{
+  for(const center of [[80,0,330],[0,90,330],[60,-70,330]]){
+    const {metadata,contour,crown}=spheroid({center,U:[0,-1,0]});const r=estimateLidarDiameter(metadata,contour,crown);
+    near(r,84);assert.ok(r.off_center_deg>10);
+  }
+});
+test('fruta alargada de costado: con la corona mide el ecuador, no el largo',()=>{
+  const {metadata,contour,crown}=spheroid({a:38,c:45,U:[0,-1,0]});near(estimateLidarDiameter(metadata,contour,crown),76);
+});
+test('distintos tamaños comerciales',()=>{
+  for(const a of [30,36,42,48,55]){const {metadata,contour,crown}=spheroid({a,c:a*.88,U:[0,-s2,-s2],center:[0,0,300+a]});near(estimateLidarDiameter(metadata,contour,crown),2*a);}
+});
