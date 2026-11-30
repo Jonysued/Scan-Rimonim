@@ -88,7 +88,7 @@ export default function App(){
  function online(){setOffline(false);setLoadError(false);if(failedLoad.current||!readyOwner.current)ref.current?.reload();else synchronize();}
  if(!origin)return <SafeAreaProvider><SafeAreaView><Text>Falta configurar la URL HTTPS de Scan Rimonim.</Text></SafeAreaView></SafeAreaProvider>;
  return <SafeAreaProvider><SafeAreaView style={{flex:1}}><View style={{flex:1}}>
-  <View style={{padding:12,backgroundColor:'#f8fafc'}}><Pressable accessibilityRole="button" onPress={()=>offline?online():setOffline(true)}><Text style={{color:'#7a1f33',fontWeight:'600'}}>{offline?'Volver a la app':'Tomar un muestreo'}</Text></Pressable></View>
+  {offline&&<View style={{padding:12,backgroundColor:'#f8fafc'}}><Pressable accessibilityRole="button" onPress={online}><Text style={{color:'#7a1f33',fontWeight:'600'}}>Volver a la app</Text></Pressable></View>}
   <View style={{flex:1}}>
    {/* Keep WKWebView laid out while native sampling covers it. display:none
        removes its drawable surface and can suspend the JS sync worker. */}
