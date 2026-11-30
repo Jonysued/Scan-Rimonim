@@ -134,7 +134,7 @@ export default function SesionResultado() {
 
 
                   <td className="px-2 md:px-3 py-2 text-[#9b7f82]">{foto.captured_at ? moment(foto.captured_at).format('HH:mm') : '—'}</td>
-                  <td className="px-2 md:px-3 py-2">{fruitValues(foto, f => Number.isFinite(f.diameter_mm) ? `${Math.round(f.diameter_mm)} mm` : f.lidar_estimate?.status === 'experimental' && Number.isFinite(f.lidar_estimate.diameter_mm) ? <span title="Diámetro estimado con LiDAR">≈{Math.round(f.lidar_estimate.diameter_mm)} mm</span> : '—')}</td>
+                  <td className="px-2 md:px-3 py-2">{fruitValues(foto, f => Number.isFinite(f.diameter_mm) ? `${Math.round(f.diameter_mm)} mm` : '—')}</td>
                   <td className="px-2 md:px-3 py-2">{fruitValues(foto, f => colorLabels[f.color_category] || '—')}</td>
                   <td className="px-2 md:px-3 py-2">
                     <div className="flex flex-col items-start gap-1">

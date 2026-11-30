@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import {validatedContour} from "@/lib/capture/contourGeometry";
+import {reasonText} from "@/lib/capture/lidarDiameter";
 
 export default function AnnotatedPhoto({ src, fruits = [] }) {
   const [dims, setDims] = useState(null);
@@ -43,7 +44,7 @@ export default function AnnotatedPhoto({ src, fruits = [] }) {
                   strokeWidth={Math.max(dims.w / 200, 2)}
                   paintOrder="stroke"
                 >
-                  {Number.isFinite(f.diameter_mm) ? `${Math.round(f.diameter_mm)} mm` : f.lidar_estimate?.status==='experimental' ? `≈${Math.round(f.lidar_estimate.diameter_mm)} mm` : "Sin calibre medido"}
+                  {Number.isFinite(f.diameter_mm) ? `${Math.round(f.diameter_mm)} mm` : "Sin calibre"}
                 </text>
               </g>
             );
@@ -52,8 +53,7 @@ export default function AnnotatedPhoto({ src, fruits = [] }) {
       )}
       </div>
       {fruits.length > 0 && located.length === 0 && <p className="px-2 py-1 text-xs text-[#9b7f82]">Contorno sin confirmar.</p>}
-      {fruits.some(f=>f.lidar_estimate?.status==='experimental') && <p className="px-2 py-1 text-xs text-[#9b7f82]">Diámetro estimado · corroborar con calibre manual.</p>}
-      {fruits.some(f=>f.lidar_estimate?.status==='unavailable' && f.lidar_estimate.reason!=='missing_depth') && <p className="px-2 py-1 text-xs text-[#9b7f82]">No se pudo estimar el diámetro de esta foto.</p>}
+      {fruits.filter(f=>!Number.isFinite(f.diameter_mm) && f.lidar_silueta?.reason).slice(0,1).map((f,i)=><p key={i} className="px-2 py-1 text-xs text-amber-800">Sin calibre: {reasonText(f.lidar_silueta.reason)}. Repetí la foto con la fruta entera y centrada.</p>)}
     </div>
   );
 }

@@ -136,7 +136,7 @@ export default function NuevaSesion() {
     <AppShell>
       <div className="max-w-3xl mx-auto px-5 md:px-8 pt-8 md:pt-10">
         <h1 className="text-2xl font-semibold tracking-tight text-[#2a1a1d] mb-1">Nuevo muestreo</h1>
-        <p className="text-sm text-[#9b7f82] mb-6">Elegí el lote, centrá una fruta y tomá la foto. El calibre requiere una escala validada.</p>
+        <p className="text-sm text-[#9b7f82] mb-6">Elegí el lote, centrá una fruta a unos 30 cm y la app dispara sola cuando está quieta y enfocada.</p>
 
         {error && <p role="alert" className="p-3 bg-red-50 text-red-800 rounded-xl mb-4">{error}</p>}
         {!fincas.length || !bloques.length ? <p className="p-4 bg-white rounded-xl mb-4">Todavía no hay lotes configurados. {user?.role === "admin" && <Link to="/admin">Configurar finca y lote</Link>}</p> : null}
@@ -188,7 +188,7 @@ export default function NuevaSesion() {
             ) : (
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
                 {fotos.map((f) => (
-                  <div key={f.tempId}><FotoCaptura foto={f} />{f.status === "guardado" && <p className="text-xs text-amber-800 mt-2">Foto guardada. Análisis pendiente: {f.analysisError}</p>}{(f.status === "error" || f.status === "guardado") && <div className="flex flex-wrap gap-2 mt-2 text-xs"><button disabled={procesando} onClick={()=>retryPhoto(f)} className="underline">{f.status === "guardado" ? "Reintentar análisis" : "Reintentar guardado"}</button>{!f.photoId && <button disabled={procesando} onClick={()=>{URL.revokeObjectURL(f.previewUrl);setFotos(prev=>prev.filter(p=>p.tempId!==f.tempId));}} className="underline">Descartar</button>}</div>}{f.metadata?.distanceM && <p className="text-xs mt-1">Distancia al centro: {Math.round(f.metadata.distanceM*100)} cm · experimental</p>}</div>
+                  <div key={f.tempId}><FotoCaptura foto={f} />{f.status === "guardado" && <p className="text-xs text-amber-800 mt-2">Foto guardada. Análisis pendiente: {f.analysisError}</p>}{(f.status === "error" || f.status === "guardado") && <div className="flex flex-wrap gap-2 mt-2 text-xs"><button disabled={procesando} onClick={()=>retryPhoto(f)} className="underline">{f.status === "guardado" ? "Reintentar análisis" : "Reintentar guardado"}</button>{!f.photoId && <button disabled={procesando} onClick={()=>{URL.revokeObjectURL(f.previewUrl);setFotos(prev=>prev.filter(p=>p.tempId!==f.tempId));}} className="underline">Descartar</button>}</div>}{f.metadata?.distanceM && <p className="text-xs mt-1">Distancia: {Math.round(f.metadata.distanceM*100)} cm</p>}</div>
                 ))}
               </div>
             )}
