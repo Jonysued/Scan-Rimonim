@@ -1,15 +1,18 @@
 import ARKit
 import AVFoundation
 import CoreImage
+import ImageIO
 import SceneKit
 import UIKit
 
-// A capture protocol, not a claim of sensor accuracy or validated fruit sizing.
+// Protocolo de captura: ~30 cm (fuera de la distancia mínima de foco de la cámara principal),
+// el teléfono quieto medio segundo y disparo automático con el cuadro más nítido.
 private struct LidarDistanceGate {
-  static let targetM = 0.20
-  static let toleranceM = 0.03
-  static let holdSeconds = 0.8
-  static let maximumSpanM = 0.02
+  static let targetM = 0.30
+  static let minM = 0.24
+  static let maxM = 0.40
+  static let holdSeconds = 0.5
+  static let maximumSpanM = 0.03
   private var readings: [(time: TimeInterval, distance: Double)] = []
   var stableDuration: TimeInterval {
     guard let first = readings.first, let last = readings.last else { return 0 }
@@ -22,21 +25,20 @@ private struct LidarDistanceGate {
   mutating func reset() { readings.removeAll() }
   mutating func observe(_ distance: Double?, at time: TimeInterval) -> Bool {
     guard let distance, distance.isFinite, time.isFinite,
-          abs(distance - Self.targetM) <= Self.toleranceM + 0.000001 else {
+          distance >= Self.minM - 0.000001, distance <= Self.maxM + 0.000001 else {
       reset(); return false
     }
     if let last = readings.last {
-      if time < last.time || time - last.time > 0.35 { reset() }
+      if time < last.time || time - last.time > 0.4 { reset() }
       else if time == last.time { return isStable }
     }
     readings.append((time, distance))
-    readings.removeAll { time - $0.time > 1.05 }
-    // Movement starts a new hold instead of keeping an old green state.
+    readings.removeAll { time - $0.time > 0.8 }
     if spanM > Self.maximumSpanM { readings = [(time, distance)] }
     return isStable
   }
-  private var isStable: Bool {
-    readings.count >= 6 && stableDuration >= Self.holdSeconds && spanM <= Self.maximumSpanM
+  var isStable: Bool {
+    readings.count >= 4 && stableDuration >= Self.holdSeconds && spanM <= Self.maximumSpanM
   }
 }
 
@@ -53,10 +55,12 @@ final class LidarCaptureController: UIViewController, ARSessionDelegate {
   private var completion: (([String: Any]?, String?) -> Void)?
   private var finished = false
   private var lastUpdate: TimeInterval = 0
-  private var readyFrame: ARFrame?
-  private var readyAtUptime: TimeInterval = 0
   private var distanceGate = LidarDistanceGate()
   private var exporting = false
+  private var bestFrame: ARFrame?
+  private var bestSharpness: Double = 0
+  private var bestDistance: Double = 0
+  private var sharpHistory: [Double] = []
 
   init(completion: @escaping ([String: Any]?, String?) -> Void) {
     self.completion = completion
@@ -75,7 +79,7 @@ final class LidarCaptureController: UIViewController, ARSessionDelegate {
     status.textColor = .white
     status.backgroundColor = UIColor.black.withAlphaComponent(0.75)
     status.text = "LiDAR trasero · Iniciando…\nUna granada inmóvil, de frente y con buena luz."
-    captureButton.setTitle("Ubicá el teléfono entre 17 y 23 cm", for: .normal)
+    captureButton.setTitle("Acercá la fruta a unos 30 cm", for: .normal)
     captureButton.backgroundColor = .systemGreen
     captureButton.setTitleColor(.black, for: .normal)
     captureButton.layer.cornerRadius = 12
@@ -118,43 +122,99 @@ final class LidarCaptureController: UIViewController, ARSessionDelegate {
     guard !finished else { return }
     let config = ARWorldTrackingConfiguration()
     config.frameSemantics = .sceneDepth
+    config.isAutoFocusEnabled = true
+    // Formato 4:3 de mayor resolución que soporte profundidad a 30 fps o más.
+    let formats = ARWorldTrackingConfiguration.supportedVideoFormats.filter {
+      $0.framesPerSecond >= 30 && abs($0.imageResolution.width / $0.imageResolution.height - 4.0 / 3.0) < 0.01 &&
+        $0.imageResolution.width <= 2000
+    }
+    if let best = formats.max(by: { $0.imageResolution.width < $1.imageResolution.width }) { config.videoFormat = best }
     cameraView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
   }
 
   func session(_ session: ARSession, didUpdate frame: ARFrame) {
-    guard frame.timestamp - lastUpdate > 0.15 else { return }
+    guard frame.timestamp - lastUpdate > 0.08 else { return }
     lastUpdate = frame.timestamp
     let trackingOK: Bool
     if case .normal = frame.camera.trackingState { trackingOK = true } else { trackingOK = false }
+    let sharpness = Self.sharpness(frame.capturedImage)
     DispatchQueue.main.async { [weak self] in
       guard let self, !self.finished, !self.exporting else { return }
-      self.readyFrame = nil
-      self.captureButton.isEnabled = false
-      self.captureButton.backgroundColor = .darkGray
-      self.crosshair.textColor = .white
-      if trackingOK && frame.sceneDepth != nil {
-        if let distance = self.centerDistance(frame) {
-          let stable = self.distanceGate.observe(distance, at: frame.timestamp)
-          let guidance = distance < LidarDistanceGate.targetM - LidarDistanceGate.toleranceM ? "Alejá el teléfono hasta entrar entre 17 y 23 cm." : distance > LidarDistanceGate.targetM + LidarDistanceGate.toleranceM ? "Acercá el teléfono hasta entrar entre 17 y 23 cm." : stable ? "Distancia estable. Podés tomar la foto." : "Mantené inmóviles el teléfono y la fruta (0,8 s)."
-          self.readyFrame = stable ? frame : nil
-          self.readyAtUptime = stable ? ProcessInfo.processInfo.systemUptime : 0
-          self.captureButton.isEnabled = stable
-          self.captureButton.backgroundColor = stable ? .systemGreen : .darkGray
-          self.crosshair.textColor = stable ? .systemGreen : .white
-          self.captureButton.setTitle(stable ? "Tomar foto · objetivo 20 cm" : "Entre 17 y 23 cm · mantené estable", for: .normal)
-          let measured = String(format: "%.1f", distance * 100)
-          self.status.text = "Objetivo: 20 cm · margen de captura ±3 cm (17–23 cm)\nLiDAR al centro: ≈\(measured) cm\n\(guidance)\n+ sobre la fruta, no el fondo. Calibre experimental."
-        } else {
-          self.distanceGate.reset()
-          self.captureButton.setTitle("Esperando distancia fiable", for: .normal)
-          self.status.text = "LiDAR · Sin distancia fiable al centro\nCentrar la fruta en +, mejorar la luz y mantenerla inmóvil."
-        }
-      } else {
-        self.distanceGate.reset()
-        self.captureButton.setTitle("Preparando LiDAR…", for: .normal)
+      guard trackingOK, frame.sceneDepth != nil else {
+        self.resetCandidate()
+        self.setButton("Preparando LiDAR…", ready: false)
         self.status.text = "Preparando LiDAR…\nMové el teléfono suavemente y buscá buena luz."
+        return
       }
+      guard let distance = self.centerDistance(frame) else {
+        self.resetCandidate()
+        self.setButton("Apuntá el + a la fruta", ready: false)
+        self.status.text = "Poné el + sobre la fruta (no el fondo).\nBuena luz y la fruta quieta."
+        return
+      }
+      self.sharpHistory.append(sharpness)
+      if self.sharpHistory.count > 40 { self.sharpHistory.removeFirst() }
+      let stable = self.distanceGate.observe(distance, at: frame.timestamp)
+      if self.distanceGate.stableDuration == 0 { self.bestFrame = nil; self.bestSharpness = 0 }
+      // Guardar el cuadro más nítido mientras el teléfono está quieto en rango
+      if distance >= LidarDistanceGate.minM, distance <= LidarDistanceGate.maxM, sharpness > self.bestSharpness {
+        self.bestFrame = frame; self.bestSharpness = sharpness; self.bestDistance = distance
+      }
+      let cm = Int((distance * 100).rounded())
+      let guidance: String
+      if distance < LidarDistanceGate.minM { guidance = "Alejate un poco (\(cm) cm)" }
+      else if distance > LidarDistanceGate.maxM { guidance = "Acercate un poco (\(cm) cm)" }
+      else if !stable { guidance = "Bien, \(cm) cm. Quedate quieto…" }
+      else { guidance = "Enfocado. Tomando la foto…" }
+      self.crosshair.textColor = stable ? .systemGreen : (distance >= LidarDistanceGate.minM && distance <= LidarDistanceGate.maxM ? .systemYellow : .white)
+      self.status.text = "\(guidance)\nFruta entera en pantalla, de frente, con el + en el centro."
+      self.setButton(stable ? "Tomar foto ahora" : "Entre 25 y 40 cm · quieto", ready: stable)
+      // Disparo automático: quieto en rango y el mejor cuadro es nítido respecto de lo visto
+      if stable, self.bestFrame != nil, self.focusOK() { self.export(manual: false) }
     }
+  }
+
+  private func setButton(_ title: String, ready: Bool) {
+    captureButton.setTitle(title, for: .normal)
+    captureButton.isEnabled = ready
+    captureButton.backgroundColor = ready ? .systemGreen : .darkGray
+  }
+  private func resetCandidate() {
+    distanceGate.reset(); bestFrame = nil; bestSharpness = 0
+  }
+  // El mejor cuadro del tramo quieto tiene que estar cerca del más nítido visto recientemente
+  // (si la cámara todavía está enfocando, se espera).
+  private func focusOK() -> Bool {
+    guard sharpHistory.count >= 6 else { return false }
+    let sorted = sharpHistory.sorted()
+    let p90 = sorted[Int(Double(sorted.count - 1) * 0.9)]
+    return bestSharpness >= p90 * 0.85
+  }
+
+  // Energía de gradiente en el centro de la imagen (canal de luminancia). Más alto = más nítido.
+  private static func sharpness(_ buffer: CVPixelBuffer) -> Double {
+    guard CVPixelBufferGetPlaneCount(buffer) >= 1 else { return 0 }
+    CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+    guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return 0 }
+    let w = CVPixelBufferGetWidthOfPlane(buffer, 0), h = CVPixelBufferGetHeightOfPlane(buffer, 0)
+    let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+    let px = base.assumingMemoryBound(to: UInt8.self)
+    let side = min(w, h) / 3
+    let x0 = w / 2 - side / 2, y0 = h / 2 - side / 2
+    var sum = 0.0, n = 0.0
+    var y = y0 + 1
+    while y < y0 + side - 1 {
+      var x = x0 + 1
+      while x < x0 + side - 1 {
+        let c = Int(px[y * stride + x])
+        let lap = 4 * c - Int(px[y * stride + x - 1]) - Int(px[y * stride + x + 1]) - Int(px[(y - 1) * stride + x]) - Int(px[(y + 1) * stride + x])
+        sum += Double(lap * lap); n += 1
+        x += 2
+      }
+      y += 2
+    }
+    return n > 0 ? sum / n : 0
   }
 
   // Map the visible reticle through ARKit's crop/orientation transform, rather
@@ -194,31 +254,19 @@ final class LidarCaptureController: UIViewController, ARSessionDelegate {
     return median
   }
 
-  @objc private func takePhoto() {
-    guard !finished, !exporting, let ready = readyFrame,
-          ProcessInfo.processInfo.systemUptime - readyAtUptime < 0.35,
-          let frame = cameraView.session.currentFrame,
-          frame.timestamp - ready.timestamp >= 0,
-          frame.timestamp - ready.timestamp < 0.25 else { return }
-    // Recheck the actual shutter frame. Never export a previous in-range frame
-    // after the user has moved away from the capture distance.
-    guard case .normal = frame.camera.trackingState,
-          let distance = centerDistance(frame),
-          distanceGate.observe(distance, at: frame.timestamp) else {
-      readyFrame = nil
-      captureButton.isEnabled = false
-      captureButton.backgroundColor = .darkGray
-      crosshair.textColor = .white
-      status.text = "La distancia cambió. Volvé al rango de 17–23 cm y mantené estable."
-      return
-    }
+  @objc private func takePhoto() { export(manual: true) }
+
+  private func export(manual: Bool) {
+    guard !finished, !exporting, distanceGate.isStable, let frame = bestFrame else { return }
+    let distance = bestDistance
     exporting = true
     captureButton.isEnabled = false
-    readyFrame = nil
+    bestFrame = nil
     cameraView.session.pause()
     status.text = "Guardando foto y profundidad…"
-    let captureProtocol: [String: Any] = ["id": "lidar-front-20cm-v2", "version": 2,
-      "target_distance_m": LidarDistanceGate.targetM, "tolerance_m": LidarDistanceGate.toleranceM,
+    let captureProtocol: [String: Any] = ["id": "lidar-front-30cm-v3", "version": 3,
+      "target_distance_m": LidarDistanceGate.targetM, "min_distance_m": LidarDistanceGate.minM, "max_distance_m": LidarDistanceGate.maxM,
+      "auto_capture": !manual, "sharpness": bestSharpness,
       "measured_distance_m": distance, "distance_reference": "camera-plane-to-surface-at-reticle",
       "required_hold_s": LidarDistanceGate.holdSeconds, "stable_duration_s": distanceGate.stableDuration,
       "stability_span_m": distanceGate.spanM, "maximum_stability_span_m": LidarDistanceGate.maximumSpanM,
@@ -228,7 +276,7 @@ final class LidarCaptureController: UIViewController, ARSessionDelegate {
       do {
         let image = CIImage(cvPixelBuffer: frame.capturedImage).oriented(.right)
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let jpeg = self.context.jpegRepresentation(of: image, colorSpace: colorSpace, options: [:]),
+              let jpeg = self.context.jpegRepresentation(of: image, colorSpace: colorSpace, options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92]),
               var metadata = self.depthMetadata(frame) else {
           throw NSError(domain: "lidar", code: 1, userInfo: [NSLocalizedDescriptionKey: "No se pudo registrar la profundidad. Reintentá."])
         }

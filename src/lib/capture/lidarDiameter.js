@@ -1,118 +1,156 @@
 import {validatedContour} from './contourGeometry.js';
 
-// Experimental spherical-body fit in camera coordinates, not a validated
-// commercial calibre. Depth and normalized contour refer to the same JPEG.
-function estimateSphereDiameter(metadata, contour) {
-  const reject = reason => ({status:'unavailable',reason});
+// Calibre por silueta + profundidad LiDAR (lidar-silueta-v2).
+// 1) Se ajusta un círculo al contorno de la fruta (sin la corona) en la grilla de profundidad.
+// 2) Se mide con LiDAR la distancia al frente de la fruta dentro de ese círculo.
+// 3) Una esfera vista en perspectiva cumple R = k·Z·(k + √(k²+1)), k = radio_px / f.
+// Mismo principio que la función medir_calibre_lidar de Supabase, con ajuste de círculo
+// en vez de ancho de caja, para tolerar frutas giradas y la corona.
+export const METHOD = 'lidar-silueta-v2';
+const MIN_MM = 35, MAX_MM = 125;
+
+const REASONS = {
+  missing_depth: 'sin LiDAR',
+  invalid_depth: 'datos de profundidad inválidos',
+  no_contour: 'sin contorno',
+  clipped_contour: 'fruta cortada en el borde',
+  fruit_too_small: 'fruta muy chica en la foto',
+  irregular_contour: 'contorno irregular',
+  incomplete_contour: 'contorno incompleto',
+  low_confidence: 'poco LiDAR sobre la fruta',
+  mixed_depth: 'fondo mezclado con la fruta',
+  out_of_range: 'calibre fuera de rango',
+};
+export const reasonText = r => REASONS[r] || r || '';
+
+const bad = (status, reason, extra = {}) => ({status, reason, method: METHOD, ...extra});
+
+function validMetadata(m) {
+  if (!m || m.source !== 'arkit-scene-depth' || m.version !== 1 || m.orientation !== 'portrait-clockwise') return 'missing_depth';
+  const {width: w, height: h, depth_mm: depth, confidence, intrinsics: k} = m;
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w < 16 || h < 16 || w * h > 100000 ||
+      !Array.isArray(depth) || depth.length !== w * h || !Array.isArray(confidence) || confidence.length !== w * h ||
+      !k || !['fx', 'fy', 'cx', 'cy'].every(key => Number.isFinite(k[key])) || k.fx <= 0 || k.fy <= 0 ||
+      !Number.isFinite(m.image_width) || !Number.isFinite(m.image_height) ||
+      Math.abs(m.image_width / m.image_height - w / h) > 0.02) return 'invalid_depth';
+  return null;
+}
+
+// Ajuste algebraico de círculo (Kåsa): x²+y²+Dx+Ey+F=0
+export function fitCircle(points) {
+  if (points.length < 8) return null;
+  let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sz = 0, sxz = 0, syz = 0;
+  for (const {x, y} of points) {
+    const z = x * x + y * y;
+    sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; sz += z; sxz += x * z; syz += y * z;
+  }
+  const n = points.length;
+  // [sxx sxy sx][D]   [-sxz]
+  // [sxy syy sy][E] = [-syz]
+  // [sx  sy  n ][F]   [-sz ]
+  const A = [[sxx, sxy, sx, -sxz], [sxy, syy, sy, -syz], [sx, sy, n, -sz]];
+  for (let c = 0; c < 3; c++) {
+    let p = c;
+    for (let r = c + 1; r < 3; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    if (Math.abs(A[p][c]) < 1e-9) return null;
+    [A[c], A[p]] = [A[p], A[c]];
+    for (let r = 0; r < 3; r++) if (r !== c) {
+      const f = A[r][c] / A[c][c];
+      for (let j = c; j < 4; j++) A[r][j] -= f * A[c][j];
+    }
+  }
+  const D = A[0][3] / A[0][0], E = A[1][3] / A[1][1], F = A[2][3] / A[2][2];
+  const cx = -D / 2, cy = -E / 2, r2 = cx * cx + cy * cy - F;
+  if (!(r2 > 0)) return null;
+  return {cx, cy, r: Math.sqrt(r2)};
+}
+
+const residual = (c, p) => Math.abs(Math.hypot(p.x - c.cx, p.y - c.cy) - c.r);
+const median = v => { const s = [...v].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+
+export function estimateLidarDiameter(metadata, contour, crownExclusion = null) {
+  const metaError = validMetadata(metadata);
+  if (metaError) return bad('unavailable', metaError);
   const ring = validatedContour(contour);
-  if(!ring || metadata?.source!=='arkit-scene-depth' || metadata.version!==1 || metadata.orientation!=='portrait-clockwise') return reject('missing_depth');
-  const {width:w,height:h,depth_mm:depth,confidence,intrinsics:k}=metadata;
-  if(!Number.isInteger(w)||!Number.isInteger(h)||w<16||h<16||w*h>100000 ||
-     !Array.isArray(depth)||depth.length!==w*h||!Array.isArray(confidence)||confidence.length!==w*h ||
-     !k||!['fx','fy','cx','cy'].every(key=>Number.isFinite(k[key]))||k.fx<=0||k.fy<=0||k.cx<0||k.cx>=w||k.cy<0||k.cy>=h ||
-     !Number.isFinite(metadata.image_width)||!Number.isFinite(metadata.image_height)||
-     Math.abs(metadata.image_width/metadata.image_height-w/h)>0.02) return reject('invalid_depth');
-  const points=ring.map(p=>({x:p.x*w/1000,y:p.y*h/1000}));
-  const left=Math.min(...points.map(p=>p.x)),right=Math.max(...points.map(p=>p.x));
-  const top=Math.min(...points.map(p=>p.y)),bottom=Math.max(...points.map(p=>p.y));
-  if(right-left<16 || bottom-top<16) return reject('fruit_too_small');
-  const inside=(x,y)=>{
-    let hit=false;
-    for(let i=0,j=points.length-1;i<points.length;j=i++) {
-      const a=points[i],b=points[j];
-      if((a.y>y)!==(b.y>y) && x<(b.x-a.x)*(y-a.y)/(b.y-a.y)+a.x) hit=!hit;
-    }
-    return hit;
-  };
-  const cloud=[];let candidates=0;
-  // Exclude the silhouette boundary where low-resolution depth mixes with background.
-  for(let y=Math.ceil(top+(bottom-top)*.2);y<bottom-(bottom-top)*.2;y++) {
-    for(let x=Math.ceil(left+(right-left)*.2);x<right-(right-left)*.2;x++) {
-      if(!inside(x,y)) continue;
+  if (!ring) return bad('unavailable', 'no_contour');
+  const {width: w, height: h, depth_mm: depth, confidence, intrinsics: k} = metadata;
+
+  // Contorno a píxeles de la grilla de profundidad
+  let pts = ring.map(p => ({x: p.x * w / 1000, y: p.y * h / 1000}));
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  if (Math.min(...xs) <= 0.5 || Math.max(...xs) >= w - 1.5 || Math.min(...ys) <= 0.5 || Math.max(...ys) >= h - 1.5)
+    return bad('revisar', 'clipped_contour');
+
+  // Sacar la corona: puntos cerca del polígono de la corona (coordenadas 0..1 de la imagen)
+  if (Array.isArray(crownExclusion) && crownExclusion.length >= 3) {
+    const crown = crownExclusion.map(p => ({x: p.x * w, y: p.y * h}));
+    const ccx = crown.reduce((s, p) => s + p.x, 0) / crown.length;
+    const ccy = crown.reduce((s, p) => s + p.y, 0) / crown.length;
+    const cr = Math.max(...crown.map(p => Math.hypot(p.x - ccx, p.y - ccy)));
+    const kept = pts.filter(p => Math.hypot(p.x - ccx, p.y - ccy) > cr * 1.35);
+    if (kept.length >= pts.length * 0.5) pts = kept;
+  }
+
+  // Ajuste robusto: se descartan bultos (pedúnculo, hojas) y se reajusta
+  let circle = fitCircle(pts);
+  if (!circle) return bad('revisar', 'irregular_contour');
+  for (let iter = 0; iter < 2; iter++) {
+    const res = pts.map(p => residual(circle, p));
+    const lim = Math.max(median(res) * 2.5, circle.r * 0.03);
+    const kept = pts.filter((p, i) => res[i] <= lim);
+    if (kept.length < pts.length * 0.6) break;
+    pts = kept;
+    circle = fitCircle(pts) || circle;
+  }
+  if (circle.r < 8) return bad('revisar', 'fruit_too_small', {radius_px: circle.r});
+  const rms = Math.sqrt(pts.reduce((s, p) => s + residual(circle, p) ** 2, 0) / pts.length);
+  if (rms / circle.r > 0.07) return bad('revisar', 'irregular_contour', {fit_rms_rel: rms / circle.r});
+  const bins = new Set(pts.map(p => Math.floor(((Math.atan2(p.y - circle.cy, p.x - circle.cx) + Math.PI) / (2 * Math.PI)) * 36) % 36));
+  if (bins.size < 22) return bad('revisar', 'incomplete_contour', {angular_coverage: bins.size / 36});
+
+  // Profundidad del frente de la fruta dentro del 60% central del círculo
+  const zs = [];
+  let candidates = 0;
+  const rr = circle.r * 0.6;
+  for (let y = Math.max(0, Math.floor(circle.cy - rr)); y <= Math.min(h - 1, Math.ceil(circle.cy + rr)); y++) {
+    for (let x = Math.max(0, Math.floor(circle.cx - rr)); x <= Math.min(w - 1, Math.ceil(circle.cx + rr)); x++) {
+      if ((x + 0.5 - circle.cx) ** 2 + (y + 0.5 - circle.cy) ** 2 > rr * rr) continue;
       candidates++;
-      const i=y*w+x,z=depth[i];
-      if(confidence[i]!==2 || !Number.isFinite(z)||z<150||z>800) continue;
-      cloud.push([(x-k.cx)*z/k.fx,(y-k.cy)*z/k.fy,z]);
+      const i = y * w + x, z = depth[i];
+      if (confidence[i] === 2 && Number.isFinite(z) && z >= 150 && z <= 1500) zs.push(z);
     }
   }
-  if(cloud.length<100 || cloud.length/candidates<.8) return reject('insufficient_confidence');
-  const mean=[0,1,2].map(i=>cloud.reduce((s,p)=>s+p[i],0)/cloud.length);
-  const rows=cloud.map(p=>p.map((v,i)=>v-mean[i]));
-  const matrix=Array.from({length:4},()=>Array(5).fill(0));
-  for(const p of rows) {
-    const a=[2*p[0],2*p[1],2*p[2],1],b=p.reduce((s,v)=>s+v*v,0);
-    for(let i=0;i<4;i++){for(let j=0;j<4;j++)matrix[i][j]+=a[i]*a[j];matrix[i][4]+=a[i]*b;}
-  }
-  // Pivoted elimination rejects flat/degenerate depth, instead of inventing a radius.
-  for(let col=0;col<4;col++) {
-    let pivot=col;
-    for(let row=col+1;row<4;row++) if(Math.abs(matrix[row][col])>Math.abs(matrix[pivot][col]))pivot=row;
-    if(Math.abs(matrix[pivot][col])<1e-6) return reject('flat_depth');
-    [matrix[col],matrix[pivot]]=[matrix[pivot],matrix[col]];
-    const divisor=matrix[col][col];for(let j=col;j<=4;j++)matrix[col][j]/=divisor;
-    for(let row=0;row<4;row++) if(row!==col) {
-      const factor=matrix[row][col];for(let j=col;j<=4;j++)matrix[row][j]-=factor*matrix[col][j];
-    }
-  }
-  const center=matrix.slice(0,3).map(r=>r[4]);
-  const radius=Math.sqrt(matrix[3][4]+center.reduce((s,v)=>s+v*v,0));
-  if(!Number.isFinite(radius)||radius<15||radius>75 || center[2]<5) return reject('implausible_shape');
-  const residuals=rows.map(p=>Math.abs(Math.hypot(...p.map((v,i)=>v-center[i]))-radius)).sort((a,b)=>a-b);
-  const residual=residuals[Math.floor(residuals.length*.9)];
-  if(residual>3) return reject('irregular_depth');
-  const z=mean[2]+center[2];
-  const predictedWidth=2*radius*k.fx/Math.sqrt(z*z-radius*radius);
-  const projectedCenter=k.cx+(mean[0]+center[0])*k.fx/z;
-  if(Math.abs(predictedWidth/(right-left)-1)>.15 || Math.abs(projectedCenter-(left+right)/2)>(right-left)*.1) return reject('contour_depth_mismatch');
-  return {status:'experimental',diameter_mm:Math.round(radius*20)/10,
-    method:'lidar-sphere-fit-v1',assumption:'spherical-body',sample_count:cloud.length,
-    residual_p90_mm:Math.round(residual*100)/100,validation:'pending-physical-comparison'};
+  if (zs.length < 12 || zs.length < candidates * 0.5) return bad('revisar', 'low_confidence', {samples: zs.length});
+  zs.sort((a, b) => a - b);
+  const q = f => zs[Math.floor((zs.length - 1) * f)];
+  const zFront = q(0.05);
+  // La superficie visible de una fruta de ~80 mm no varía más de ~45 mm; más que eso es fondo
+  if (q(0.9) - zFront > 60) return bad('revisar', 'mixed_depth', {depth_spread_mm: q(0.9) - zFront});
+
+  const f = (k.fx + k.fy) / 2;
+  const kk = circle.r / f;
+  const diameter = 2 * kk * zFront * (kk + Math.sqrt(kk * kk + 1));
+  const result = {
+    method: METHOD,
+    diameter_mm: Math.round(diameter * 10) / 10,
+    z_front_mm: Math.round(zFront),
+    radius_px: Math.round(circle.r * 100) / 100,
+    fit_rms_rel: Math.round(rms / circle.r * 1000) / 1000,
+    angular_coverage: Math.round(bins.size / 36 * 100) / 100,
+    samples: zs.length,
+  };
+  if (!Number.isFinite(diameter) || diameter < MIN_MM || diameter > MAX_MM) return {...result, status: 'revisar', reason: 'out_of_range'};
+  return {...result, status: 'ok'};
 }
 
-// LiDAR may smooth the shallow curvature of a fruit. In that case use its
-// unchanged image silhouette and central surface depth instead of fitting the
-// depth curvature. Approximate the silhouette plane half a diameter behind the
-// front surface: D = angularWidth * (surfaceZ + D/2). This is an experimental
-// rounded-body assumption, not a calibrated measurement or commercial count.
-export function estimateLidarDiameter(metadata, contour) {
-  const fitted=estimateSphereDiameter(metadata,contour);
-  if(fitted.status==='experimental' || !['flat_depth','implausible_shape','irregular_depth'].includes(fitted.reason)) return fitted;
-  const ring=validatedContour(contour),{width:w,height:h,depth_mm:depth,confidence,intrinsics:k}=metadata;
-  const left=Math.min(...ring.map(p=>p.x))*w/1000,right=Math.max(...ring.map(p=>p.x))*w/1000;
-  const top=Math.min(...ring.map(p=>p.y))*h/1000,bottom=Math.max(...ring.map(p=>p.y))*h/1000;
-  if(left<=1||right>=w-1||top<=1||bottom>=h-1)return {status:'unavailable',reason:'clipped_contour'};
-  const inside=(x,y)=>{let hit=false;for(let i=0,j=ring.length-1;i<ring.length;j=i++){
-    const a=ring[i],b=ring[j],px=x*1000/w,py=y*1000/h;
-    if((a.y>py)!==(b.y>py)&&px<(b.x-a.x)*(py-a.y)/(b.y-a.y)+a.x)hit=!hit;
-  }return hit;};
-  const values=[];let candidates=0;
-  for(let y=Math.ceil(top+(bottom-top)*.3);y<bottom-(bottom-top)*.3;y++){
-    for(let x=Math.ceil(left+(right-left)*.3);x<right-(right-left)*.3;x++){
-      if(!inside(x,y))continue;candidates++;
-      const i=y*w+x,z=depth[i];
-      if(confidence[i]===2&&Number.isFinite(z)&&z>=150&&z<=800)values.push(z);
-    }
-  }
-  if(values.length<25||values.length/candidates<.8)return {status:'unavailable',reason:'insufficient_confidence'};
-  values.sort((a,b)=>a-b);
-  const q=fraction=>values[Math.floor((values.length-1)*fraction)];
-  if(q(.9)-q(.1)>35)return {status:'unavailable',reason:'mixed_surface_depth'};
-  const surfaceZ=q(.5),angularWidth=(right-left)/k.fx;
-  const diameter=angularWidth*surfaceZ/(1-angularWidth/2);
-  if(!Number.isFinite(diameter)||diameter<30||diameter>150)return {status:'unavailable',reason:'implausible_size'};
-  return {status:'experimental',diameter_mm:Math.round(diameter*10)/10,
-    method:'lidar-contour-width-v2',assumption:'rounded-body-silhouette-plane',
-    surface_depth_mm:surfaceZ,sample_count:values.length,
-    depth_spread_p10_p90_mm:q(.9)-q(.1),validation:'pending-physical-comparison'};
-}
-
-// Recalculate for display from stored depth and the original confirmed contour.
-// Do not resegment the photo, overwrite manual measurements, or turn estimates
-// into validated calibre averages. Old photos can benefit without new AI calls.
-export function photoWithDiameterEstimates(photo){
-  return {...photo,fruits:(photo.fruits||[]).map(fruit=>{
-    if(Number.isFinite(fruit.diameter_mm)&&fruit.diameter_mm>0)return fruit;
-    if(fruit.localization_version!==4||fruit.localization_status!=='located'||fruit.segmentation_model!=='mediapipe-magic-touch-v2')return fruit;
-    return {...fruit,lidar_estimate:estimateLidarDiameter(photo.capture_metadata,fruit.body_contour)};
+// Recalcula para mostrar fotos guardadas sin calibre (no reanaliza ni pisa medidas existentes).
+export function photoWithDiameterEstimates(photo) {
+  return {...photo, fruits: (photo.fruits || []).map(fruit => {
+    if (Number.isFinite(fruit.diameter_mm) && fruit.diameter_mm > 0) return fruit;
+    if (fruit.localization_status !== 'located') return fruit;
+    const est = estimateLidarDiameter(photo.capture_metadata, fruit.body_contour, fruit.crown_exclusion);
+    return est.status === 'ok'
+      ? {...fruit, diameter_mm: est.diameter_mm, diameter_source: METHOD, lidar_silueta: est}
+      : {...fruit, lidar_silueta: est};
   })};
 }
