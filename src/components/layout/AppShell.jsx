@@ -1,82 +1,80 @@
 import React from "react";
 import { Link, useLocation } from "react-router-dom";
-import { LayoutDashboard, Camera, GitCompare, Settings2, Map } from "lucide-react";
+import { Home, LayoutGrid, Camera, BarChart3, Settings2, GitCompare, LogOut } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 
-const ALL_NAV = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/lotes", label: "Lotes", icon: Map },
-  { to: "/nueva-sesion", label: "Nuevo muestreo", icon: Camera, muestrear: true },
-  { to: "/comparar", label: "Comparar", icon: GitCompare },
-  { to: "/admin", label: "Configuraciones", icon: Settings2, admin: true },
+const NAV = [
+  { to: "/", label: "Inicio", icon: Home, match: (p) => p === "/" },
+  { to: "/lotes", label: "Lotes", icon: LayoutGrid, match: (p) => p.startsWith("/lotes") || p.startsWith("/bloque/") },
+  { to: "/nueva-sesion", label: "Muestrear", icon: Camera, center: true, match: (p) => p.startsWith("/nueva-sesion") },
+  { to: "/muestras", label: "Muestras", icon: BarChart3, match: (p) => p.startsWith("/muestras") || p.startsWith("/sesion/") },
+  { to: "/comparar", label: "Comparar", icon: GitCompare, match: (p) => p.startsWith("/comparar"), desktopOnly: true },
+  { to: "/admin", label: "Ajustes", icon: Settings2, admin: true, match: (p) => p.startsWith("/admin") },
 ];
 
-export default function AppShell({ children }) {
-  const location = useLocation();
-  const { user } = useAuth();
-  const role = user?.role;
-  const NAV = ALL_NAV.filter(
-    (n) => (!n.admin || role === "admin") && (!n.muestrear || role !== "lector")
-  );
-  return (
-    <div className="min-h-screen bg-[#faf7f5]">
-      <div className="flex">
-        <aside className="hidden md:flex md:w-60 md:flex-col h-screen sticky top-0 border-r border-[#eee1dc] bg-white">
-          <div className="px-6 py-7 flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-[#7a1f33] flex items-center justify-center">
-              <span className="text-white text-sm font-semibold">G</span>
-            </div>
-            <div>
-              <p className="font-semibold text-[15px] tracking-tight text-[#2a1a1d]">Granada Monitor</p>
-              <p className="text-[11px] text-[#9b7f82] -mt-0.5">Muestreo de precisión</p>
-            </div>
-          </div>
-          <nav className="flex-1 px-3 space-y-1 mt-2">
-            {NAV.map(({ to, label, icon: Icon }) => {
-              const active = location.pathname === to;
-              return (
-                <Link
-                  key={to}
-                  to={to}
-                  className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-colors ${
-                    active
-                      ? "bg-[#7a1f33] text-white"
-                      : "text-[#5c4448] hover:bg-[#f4e9e5]"
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  {label}
-                </Link>
-              );
-            })}
-          </nav>
-          <div className="px-6 py-5 text-[11px] text-[#b79a9d]">MVP · estilo TrueFruit</div>
-        </aside>
+function BrandMark() {
+  return <svg viewBox="0 0 32 32" className="w-8 h-8 text-[#7A1426]" aria-hidden="true"><path fill="currentColor" d="M11 8 8 3l6 3 2-5 2 5 6-3-3 5c5 2 8 6 8 11 0 7-5 12-13 12S3 26 3 19c0-5 3-9 8-11Z"/><path d="M9 14c-2 3-2 7 0 10" stroke="white" strokeWidth="2" fill="none" strokeLinecap="round"/></svg>;
+}
 
-        <div className="flex-1 min-h-screen">
-          <header className="md:hidden flex items-center justify-between px-4 py-3 border-b border-[#eee1dc] bg-white sticky top-0 z-10">
-            <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-full bg-[#7a1f33] flex items-center justify-center">
-                <span className="text-white text-xs font-semibold">G</span>
-              </div>
-              <p className="font-semibold text-sm text-[#2a1a1d]">Granada Monitor</p>
-            </div>
-          </header>
-          <main className="pb-24 md:pb-10">{children}</main>
-          <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-[#eee1dc] flex justify-around py-2 z-10">
-            {NAV.map(({ to, label, icon: Icon }) => {
-              const active = location.pathname === to;
+// Sin señal, Muestrear abre la captura sin conexión del teléfono; con señal usa el flujo nuevo.
+const openOffline = (to) => (event) => {
+  if (to === "/nueva-sesion" && navigator.onLine === false && window.scanOfflineAvailable && window.ReactNativeWebView) {
+    event.preventDefault();
+    window.ReactNativeWebView.postMessage(JSON.stringify({ type: "offline-open" }));
+  }
+};
+
+export default function AppShell({ children, hideNav = false }) {
+  const { pathname } = useLocation();
+  const { user, logout } = useAuth();
+  const role = user?.role;
+  const items = NAV.filter((n) => (!n.admin || role === "admin") && (!n.center || role !== "lector"));
+  const mobile = items.filter((n) => !n.desktopOnly);
+  return (
+    <div className="scan-app min-h-screen bg-[#FAF7F5] text-[#2A1A1D]">
+      <aside className="hidden md:flex md:w-60 md:flex-col h-screen fixed top-0 left-0 border-r border-[#EFE4E1] bg-white">
+        <div className="px-6 py-7 flex items-center gap-2.5">
+          <BrandMark />
+          <div>
+            <p className="font-display font-bold text-[16px] tracking-tight">Scan Rimonim</p>
+            <p className="text-[11px] text-[#6E5A5D] -mt-0.5">Muestreo de precisión</p>
+          </div>
+        </div>
+        <nav className="flex-1 px-3 space-y-1 mt-2" aria-label="Navegación principal">
+          {items.map(({ to, label, icon: Icon, match, center }) => {
+            const active = match(pathname);
+            return (
+              <Link key={to} to={to} onClick={openOffline(to)} aria-current={active ? "page" : undefined}
+                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-colors ${center ? "bg-[#7A1426] text-white font-semibold my-2 hover:bg-[#631020]" : active ? "bg-[#F6ECEE] text-[#7A1426] font-semibold" : "text-[#5C4A4D] hover:bg-[#FAF5F3]"}`}>
+                <Icon className="w-4 h-4" />{label}
+              </Link>
+            );
+          })}
+        </nav>
+        <button onClick={logout} className="px-6 py-5 text-sm text-left text-[#6E5A5D] flex items-center gap-2 hover:text-[#7A1426]"><LogOut className="w-4 h-4" />Cerrar sesión</button>
+      </aside>
+
+      <div className="md:ml-60 min-h-screen min-w-0">
+        <main className={hideNav ? "" : "pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:pb-10"}>{children}</main>
+        {!hideNav && (
+          <nav aria-label="Navegación principal" className="md:hidden fixed bottom-0 inset-x-0 z-20 bg-white border-t border-[#EFE4E1] flex justify-around items-end px-2 pt-2 pb-[calc(.6rem+env(safe-area-inset-bottom))]">
+            {mobile.map(({ to, label, icon: Icon, match, center }) => {
+              const active = match(pathname);
+              if (center) return (
+                <Link key={to} to={to} onClick={openOffline(to)} aria-label="Nueva muestra" aria-current={active ? "page" : undefined}
+                  className="-mt-8 w-16 h-16 rounded-full bg-[#7A1426] text-white flex items-center justify-center shadow-[0_6px_16px_rgba(122,20,38,.35)] active:scale-95 transition-transform">
+                  <Camera className="w-7 h-7" />
+                </Link>
+              );
               return (
-                <Link key={to} to={to} className="flex flex-col items-center gap-0.5 px-2">
-                  <Icon className={`w-5 h-5 ${active ? "text-[#7a1f33]" : "text-[#b79a9d]"}`} />
-                  <span className={`text-[10px] ${active ? "text-[#7a1f33] font-medium" : "text-[#b79a9d]"}`}>
-                    {label}
-                  </span>
+                <Link key={to} to={to} aria-current={active ? "page" : undefined}
+                  className={`flex flex-col items-center gap-0.5 min-w-14 min-h-11 justify-end text-[11px] ${active ? "text-[#7A1426] font-semibold" : "text-[#6E5A5D]"}`}>
+                  <Icon className="w-6 h-6" />{label}
                 </Link>
               );
             })}
           </nav>
-        </div>
+        )}
       </div>
     </div>
   );
