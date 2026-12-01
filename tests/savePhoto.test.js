@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {savePhoto} from '../src/lib/capture/savePhoto.js';
+import {savePhoto,analyzeRetry} from '../src/lib/capture/savePhoto.js';
+analyzeRetry.delays=[0,0];
 
 function setup() {
   const events = [], rows = new Map();
@@ -19,7 +20,7 @@ function setup() {
 test('analysis failure preserves a saved photo without invented fruit or diameter',async () => {
   const {client,events,rows}=setup();
   const result=await savePhoto(client,{file:{},metadata:{guidance:'search'}},'session-1','Wonderful');
-  assert.deepEqual(events,['upload','create','analyze','update']);
+  assert.deepEqual(events,['upload','create','analyze','analyze','analyze','update']);
   assert.equal(result.status,'guardado');
   assert.equal(rows.get('photo-1').avg_diameter_mm,null);
   assert.equal(rows.get('photo-1').fruit_count_estimate,null);
@@ -53,5 +54,5 @@ test('a failed reanalysis keeps an already analyzed photo intact',async()=>{
   const result=await savePhoto(s.client,{photoId:'photo-1',storage_uri:'owner/photo.jpg'},'session-1');
   assert.equal(result.analysisError,'Servicio no disponible');
   assert.deepEqual(s.rows.get('photo-1'),prior);
-  assert.deepEqual(s.events,['analyze']);
+  assert.deepEqual(s.events,['analyze','analyze','analyze']);
 });

@@ -2,6 +2,7 @@
 import {segmentFruit} from './segmentFruit.js';
 import {estimateLidarDiameter,METHOD} from './lidarDiameter.js';
 import {analyzeContourColor,readPixels} from './colorAnalysis.js';
+export const analyzeRetry = {delays: [2000, 5000]};
 export async function savePhoto(client, foto, sessionId, variedadName, onSaved = () => {}) {
   const existingPhoto=Boolean(foto.photoId);
   const storage_uri = foto.storage_uri || (await client.integrations.Core.UploadPrivateFile({file: foto.file})).file_uri;
@@ -14,7 +15,12 @@ export async function savePhoto(client, foto, sessionId, variedadName, onSaved =
   foto.photoId = photo.id;
   onSaved({photoId: photo.id, storage_uri});
   try {
-    const {data} = await client.functions.invoke('analyzePhoto', {storage_uri, variedad_name: variedadName});
+    // Con señal débil en el campo el análisis puede fallar: se reintenta solo antes de marcar error
+    let data;
+    for (let attempt = 0; ; attempt++) {
+      try { ({data} = await client.functions.invoke('analyzePhoto', {storage_uri, variedad_name: variedadName})); break; }
+      catch (error) { if (attempt >= analyzeRetry.delays.length || /Iniciá sesión/.test(error.message)) throw error; await new Promise(r => setTimeout(r, analyzeRetry.delays[attempt])); }
+    }
     const fruits = data.fruits || [];
     let segmentationError;
     for(const fruit of fruits) {
