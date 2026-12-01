@@ -29,7 +29,7 @@ export default function NuevaSesion() {
   const [error, setError] = useState("");
   const [finalizing, setFinalizing] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [auto, setAuto] = useState(true);
+  const [auto, setAuto] = useState(false);
   const sessionPromise = useRef(null);
   const queue = useRef(Promise.resolve());
   const fileInput = useRef(null);
@@ -90,8 +90,8 @@ export default function NuevaSesion() {
     return () => { delete window.scanDepthResult; };
   });
 
-  const shoot = () => { setAuto(true); if (native()) openNativeCamera(); else setCameraOpen(true); };
-  const start = () => { if (!bloqueId) return; setStarted(true); ensureSession().catch((e) => setError(e.message)); if (native()) shoot(); };
+  const shoot = () => { if (native()) openNativeCamera(); else setCameraOpen(true); };
+  const start = () => { if (!bloqueId) return; setStarted(true); ensureSession().catch((e) => setError(e.message)); };
 
   const measured = fotos.flatMap((f) => (f.status === "listo" ? f.fruits || [] : []));
   const mm = measured.map((f) => f.diameter_mm).filter(Number.isFinite);
@@ -201,12 +201,6 @@ export default function NuevaSesion() {
             <div className="font-display text-[22px] font-bold truncate">{bloque?.name}</div>
             <div className="text-[13px] text-[#6E5A5D]">{n} de {target} frutas{pending ? " · analizando…" : ""}</div>
           </div>
-          {native() && (
-            <label className="flex items-center gap-2 text-[13px] font-semibold min-h-11">
-              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} className="w-5 h-5 accent-[#7A1426]" />
-              Seguido
-            </label>
-          )}
         </div>
         <div className="h-1.5 rounded-full bg-[#F1E7E4] mt-2" role="progressbar" aria-valuemin={0} aria-valuemax={target} aria-valuenow={n}>
           <div className="h-1.5 rounded-full bg-[#7A1426] transition-all" style={{ width: `${Math.min(100, (n / target) * 100)}%` }} />
@@ -246,7 +240,7 @@ export default function NuevaSesion() {
             );
           })}
         </div>
-        {n === 0 && <Card className="p-5 mt-3 text-center text-sm text-[#6E5A5D]">Apuntá a una granada entera, de frente, a unos 30 cm. Cuando el aro se pone verde la foto se toma sola.</Card>}
+        {n === 0 && <Card className="p-5 mt-3 text-center text-sm text-[#6E5A5D]">Tocá el botón de la cámara, apuntá a una granada entera a unos 30 cm y quedate quieto: se toma una foto sola. Para la siguiente fruta, volvé a tocar el botón.</Card>}
         {toRepeat > 0 && <p className="text-[13px] text-[#7A4E0E] mt-3">{toRepeat} {toRepeat === 1 ? "foto quedó" : "fotos quedaron"} sin calibre: sacá otra de una fruta distinta.</p>}
 
         <div className="flex-1" />
