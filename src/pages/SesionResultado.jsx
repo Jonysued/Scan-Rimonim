@@ -59,8 +59,21 @@ export default function SesionResultado() {
     })().catch(e=>{setError(e.message);setLoading(false);});
   }, [id]);
 
-  async function retryAnalysis(foto) {
-    if(analyzing)return;
+  // Fotos que quedaron con error o colgadas en "procesando" (más de 2 minutos)
+  const stuck = fotos.filter(f => (f.status === 'error' || (f.status === 'procesando' && Date.now() - new Date(f.created_date || f.captured_at).getTime() > 120000)) && f.storage_uri && (user?.role === 'admin' || f.created_by === user?.id));
+  const autoRetried = React.useRef(false);
+  useEffect(() => {
+    if (loading || autoRetried.current || !stuck.length) return;
+    autoRetried.current = true;
+    retryPending();
+  }, [loading, stuck.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function retryPending() {
+    for (const foto of stuck) await retryAnalysis(foto, true);
+  }
+
+  async function retryAnalysis(foto, force = false) {
+    if(analyzing && !force)return;
     setAnalyzing(foto.id);setError("");
     try {
       const result=await savePhoto(appClient,{photoId:foto.id,storage_uri:foto.storage_uri,metadata:foto.capture_metadata},id);
@@ -151,6 +164,7 @@ export default function SesionResultado() {
 
           <div className="flex items-center justify-between mt-5 mb-2 gap-2">
             <h2 className="font-display text-lg font-bold m-0">Fotos</h2>
+            {stuck.length > 0 && <button type="button" disabled={Boolean(analyzing)} onClick={retryPending} className="h-9 px-3 rounded-full bg-[#7A1426] text-white text-[13px] font-semibold flex items-center gap-1.5 disabled:opacity-60"><RefreshCw className={`w-4 h-4 ${analyzing ? 'animate-spin' : ''}`} />{analyzing ? 'Analizando…' : `Reintentar ${stuck.length}`}</button>}
             <Chips label="Filtrar fotos" options={[{value:'Todas',label:'Todas'},{value:'Revisar',label:`Revisar (${revisar.length})`}]} value={tab} onChange={setTab} />
           </div>
           {shown.length === 0 && <Card className="p-4 text-sm text-[#6E5A5D]">{tab === 'Revisar' ? 'Ninguna foto para revisar.' : 'Sin fotos registradas.'}</Card>}
@@ -162,8 +176,8 @@ export default function SesionResultado() {
                 <button key={foto.id} type="button" onClick={() => setExpandedPhotoId(foto.id)} aria-label={`Ver foto: ${ok ? fmt(fr.diameter_mm) + ' mm' : 'sin calibre'}`}
                   className={`bg-white rounded-xl p-1.5 text-center ${ok ? 'border border-[#EFE4E1]' : 'border-2 border-[#B7791F]'}`}>
                   {foto.signed_url ? <img src={foto.signed_url} alt="" className="w-full aspect-square object-cover rounded-lg" /> : <div className="w-full aspect-square rounded-lg bg-[#F4E9E5]" />}
-                  <div className="text-xs font-bold mt-1">{ok ? `${fmt(fr.diameter_mm)} mm` : foto.status !== 'listo' ? 'Pendiente' : fr ? 'Sin calibre' : 'Sin granada'}</div>
-                  <div className="text-[10px] text-[#6E5A5D] truncate">{ok ? (Number.isFinite(fr.red_coverage_pct) ? `${Math.round(fr.red_coverage_pct)}% rojo` : '') : reasonText(fr?.lidar_silueta?.reason)}</div>
+                  <div className="text-xs font-bold mt-1">{ok ? `${fmt(fr.diameter_mm)} mm` : analyzing === foto.id ? 'Analizando…' : foto.status === 'error' ? 'Error' : foto.status !== 'listo' ? 'Pendiente' : fr ? 'Sin calibre' : 'Sin granada'}</div>
+                  <div className="text-[10px] text-[#6E5A5D] truncate">{ok ? (Number.isFinite(fr.red_coverage_pct) ? `${Math.round(fr.red_coverage_pct)}% rojo` : '') : fr?.localization_status === 'uncertain' ? 'no se reconoció la fruta' : foto.status !== 'listo' ? 'falta analizar' : reasonText(fr?.lidar_silueta?.reason)}</div>
                 </button>
               );
             })}
